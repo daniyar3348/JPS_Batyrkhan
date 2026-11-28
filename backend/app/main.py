@@ -12,6 +12,7 @@ from app import models, tasks  # noqa: F401 - the whole schema, and the tasks se
 from app.api import build_router
 from app.core.config import Settings, get_settings
 from app.core.db import create_engine, create_session_factory
+from app.core.error_reporting import configure_error_reporting
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
@@ -27,6 +28,7 @@ def _operation_id(route: APIRoute) -> str:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, json_format=settings.log_json)
+    configure_error_reporting(settings, "api")
     configure_password_hashing(
         time_cost=settings.argon2_time_cost,
         memory_kib=settings.argon2_memory_kib,

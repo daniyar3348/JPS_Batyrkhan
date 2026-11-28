@@ -154,7 +154,8 @@ async def test_upload_is_checked_by_the_worker(author: AsyncClient, sections, ru
     pending = await upload(author, sid, "C:\\Users\\asel\\Статья.pdf", PDF)
     assert pending["status"] == "processing" and pending["name"] == "Статья.pdf"
     assert pending["download_url"] is None
-    assert await run_jobs() == 1
+    # The check, then removing the object under the upload link (the file is kept under a new key).
+    assert await run_jobs() == 2
     [ready] = (await author.get(f"/api/v1/submissions/{sid}")).json()["files"]
     assert ready["status"] == "ready" and ready["content_type"] == "application/pdf"
 

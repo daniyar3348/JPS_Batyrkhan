@@ -123,6 +123,16 @@ function MemberPanel({ userId, onClose }: { userId: number; onClose: () => void 
     onError: (error) => showRequestError(error),
   });
 
+  const resetTwoFactor = useMutation({
+    mutationFn: () =>
+      unwrap(api.DELETE("/api/v1/users/{user_id}/two-factor", { params: { path: { user_id: userId } } })),
+    onSuccess: (updated) => {
+      refresh(updated);
+      notifySaved("Two-factor sign-in turned off. The user was signed out and told by e-mail.");
+    },
+    onError: (error) => showRequestError(error),
+  });
+
   if (!member.data) {
     return <QueryState isPending={member.isPending} error={member.error} onRetry={() => member.refetch()} />;
   }
@@ -139,6 +149,20 @@ function MemberPanel({ userId, onClose }: { userId: number; onClose: () => void 
       labels: { confirm: "Deactivate", cancel: "Cancel" },
       confirmProps: { color: "red" },
       onConfirm: () => setActive.mutate(false),
+    });
+  const confirmResetTwoFactor = () =>
+    modals.openConfirmModal({
+      title: `Turn off two-factor sign-in for ${user.full_name}?`,
+      children: (
+        <Text size="sm">
+          Do this only when they lost their phone and their recovery codes, and you have confirmed who is
+          asking (for example by phone). They will be signed out everywhere and can then sign in with the
+          password alone and set it up again.
+        </Text>
+      ),
+      labels: { confirm: "Turn off", cancel: "Cancel" },
+      confirmProps: { color: "red" },
+      onConfirm: () => resetTwoFactor.mutate(),
     });
 
   return (
@@ -160,6 +184,7 @@ function MemberPanel({ userId, onClose }: { userId: number; onClose: () => void 
         {user.has_password && !user.email_verified ? (
           <Badge color="yellow">E-mail not confirmed</Badge>
         ) : null}
+        {user.two_factor_enabled ? <Badge color="indigo">Two-factor sign-in</Badge> : null}
       </Group>
       <SimpleGrid cols={2}>
         <Detail label="Affiliation">{user.affiliation}</Detail>
@@ -204,6 +229,16 @@ function MemberPanel({ userId, onClose }: { userId: number; onClose: () => void 
                 onClick={() => resendInvitation.mutate()}
               >
                 Send invitation again
+              </Button>
+            ) : null}
+            {user.two_factor_enabled && user.id !== me.user.id ? (
+              <Button
+                color="orange"
+                variant="light"
+                loading={resetTwoFactor.isPending}
+                onClick={confirmResetTwoFactor}
+              >
+                Turn off two-factor sign-in
               </Button>
             ) : null}
             {user.id === me.user.id ? null : user.is_active ? (

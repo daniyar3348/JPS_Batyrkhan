@@ -690,3 +690,27 @@ async def test_oai_pmh(press: Press, client: AsyncClient):
         "/oai", content="verb=Identify", headers={"Content-Type": "application/x-www-form-urlencoded"}
     )
     assert error(SafeET.fromstring(posted.content)) is None
+
+
+async def test_control_characters_never_break_the_xml(client: AsyncClient):
+    """Pasted text can carry characters XML forbids; harvesters must still get well-formed responses."""
+    response = await client.get(
+        "/oai", params={"verb": "GetRecord", "identifier": "oai:x:\x0b1", "metadataPrefix": "oai_dc"}
+    )
+    assert SafeET.fromstring(response.content).find(f"{OAI}error") is not None
+
+
+def test_deposit_xml_drops_control_characters(journal: Journal):
+    from app.modules.journals.publishing_settings import PublishingSettings
+
+    journal.issn_online, journal.abbreviation = "1234-5678", "JRN"
+    article = {**published_snapshot(), "abstract": "Carbon\x0b stocks fell.\x01"}
+    xml = build_deposit(
+        journal=journal,
+        settings=PublishingSettings.model_validate(PUBLISHING),
+        article=article,
+        batch_id="b",
+        timestamp=1,
+    )
+    assert b"Carbon stocks fell." in xml
+    SafeET.fromstring(xml)

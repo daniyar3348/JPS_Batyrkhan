@@ -50,6 +50,7 @@ import { usePublicJournal } from "../journal";
 import { initials } from "../lib/format";
 import { showRequestError } from "../lib/forms";
 import { EmailVerificationBanner } from "./EmailVerificationBanner";
+import { TwoFactorBanner } from "./TwoFactorBanner";
 
 interface NavItem {
   to: string;
@@ -326,6 +327,7 @@ export function AppLayout() {
       <AppShell.Main>
         <Stack maw={1200} gap="lg">
           <EmailVerificationBanner />
+          <TwoFactorBanner />
           <Outlet />
         </Stack>
       </AppShell.Main>

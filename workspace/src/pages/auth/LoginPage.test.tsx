@@ -62,4 +62,47 @@ describe("LoginPage", () => {
     const login = calls.find((call) => call.path === "/api/v1/auth/login");
     expect(login?.body).toEqual({ email: "asel@example.org", password: "correct-password" });
   });
+
+  it("asks for the code from the app when two-factor sign-in is on", async () => {
+    const calls = mockApi({
+      "GET /api/v1/me": () => json(401, { code: "unauthorized", detail: "No" }),
+      "POST /api/v1/auth/login": () => json(200, { two_factor_required: true, ticket: "ticket-1" }),
+      "POST /api/v1/auth/login/two-factor": async (request) =>
+        ((await request.json()) as { code: string }).code === "123 456"
+          ? json(200, ME)
+          : json(401, { code: "invalid_code", detail: "The code is not correct." }),
+    });
+    const { router } = renderPage(<LoginPage />, { path: "/login", url: "/login?next=%2Fprofile" });
+
+    await userEvent.type(await screen.findByLabelText(/E-mail address/), "asel@example.org");
+    await userEvent.type(screen.getByLabelText(/Password/), "correct-password");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await userEvent.type(await screen.findByLabelText(/^Code/), "654321");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("The code is not correct.")).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText(/^Code/), "123 456");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/profile"));
+    const second = calls.filter((call) => call.path === "/api/v1/auth/login/two-factor").at(-1);
+    expect(second?.body).toEqual({ ticket: "ticket-1", code: "123 456" });
+  });
+
+  it("goes back to the password when the ticket has expired", async () => {
+    mockApi({
+      "GET /api/v1/me": () => json(401, { code: "unauthorized", detail: "No" }),
+      "POST /api/v1/auth/login": () => json(200, { two_factor_required: true, ticket: "ticket-1" }),
+      "POST /api/v1/auth/login/two-factor": () => json(400, { code: "invalid_token", detail: "Expired" }),
+    });
+    renderPage(<LoginPage />, { path: "/login" });
+    await userEvent.type(await screen.findByLabelText(/E-mail address/), "asel@example.org");
+    await userEvent.type(screen.getByLabelText(/Password/), "correct-password");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await userEvent.click(await screen.findByText("Lost your phone? Use a recovery code"));
+    await userEvent.type(screen.getByLabelText(/Recovery code/), "abcde-fghjk");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Back to sign-in" }));
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
+  });
 });

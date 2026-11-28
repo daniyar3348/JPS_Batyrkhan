@@ -43,3 +43,27 @@ export function parseRequest(body: string, now: Date = new Date()): Revalidation
   if (age > MAX_AGE_SECONDS || age < -60) return null;
   return { paths: paths as string[], sent_at };
 }
+
+/** Requests from the platform are a few hundred bytes; anything larger is refused before it is read. */
+export const MAX_BODY_BYTES = 64 * 1024;
+
+/** The body as text, or null when it is larger than `limit` (read in chunks, never all at once). */
+export async function readLimited(request: Request, limit = MAX_BODY_BYTES): Promise<string | null> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > limit) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}

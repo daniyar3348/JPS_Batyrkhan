@@ -346,6 +346,18 @@ class JournalService:
         roles = await self.roles_by_user(journal.id, [user.id for user in users])
         return [(user, sorted(roles[user.id])) for user in users], next_cursor
 
+    async def reset_two_factor(self, journal: Journal, user: User, *, actor: User) -> None:
+        if user.totp_enabled_at is None:
+            raise Conflict("Two-factor sign-in is not on for this user.", code="two_factor_disabled")
+        await self.identity.reset_two_factor(user)
+        await self.identity.revoke_user_sessions(user.id)
+        await self.identity.notify_two_factor_change(
+            user, journal_name=journal.name, on=False, by=actor.full_name
+        )
+        await self.audit.record(
+            "user.two_factor_reset", "user", user.id, actor_id=actor.id, journal_id=journal.id
+        )
+
     async def set_active(self, journal: Journal, user: User, *, active: bool, actor: User) -> None:
         if user.is_active == active:
             return

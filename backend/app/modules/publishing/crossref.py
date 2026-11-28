@@ -22,6 +22,7 @@ from defusedxml import ElementTree as SafeET
 from app.core.config import Settings
 from app.modules.journals.models import Journal
 from app.modules.journals.publishing_settings import PublishingSettings
+from app.modules.publishing.xmltext import xml_safe
 
 SCHEMA_VERSION = "5.3.1"
 NS = f"http://www.crossref.org/schema/{SCHEMA_VERSION}"
@@ -55,9 +56,11 @@ def deposit_problems(journal: Journal, settings: PublishingSettings) -> list[str
 
 def _add(parent: ET.Element, tag: str, text: str | None = None, ns: str = NS, **attrs: str) -> ET.Element:
     # Crossref's own elements are written in the default namespace, declared on the root.
-    element = ET.SubElement(parent, tag if ns == NS else f"{{{ns}}}{tag}", attrs)
+    element = ET.SubElement(
+        parent, tag if ns == NS else f"{{{ns}}}{tag}", {k: xml_safe(v) for k, v in attrs.items()}
+    )
     if text is not None:
-        element.text = text
+        element.text = xml_safe(text)
     return element
 
 

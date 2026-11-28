@@ -20,6 +20,7 @@ import { meQueryKey, useSignedInUser } from "../auth";
 import { PageHeader, RoleBadges } from "../components/common";
 import { COUNTRIES } from "../lib/countries";
 import { notifySaved, PASSWORD_MIN_LENGTH, showRequestError, validatePassword } from "../lib/forms";
+import { TwoFactorCard } from "./TwoFactorCard";
 
 function ProfileForm() {
   const me = useSignedInUser();
@@ -176,6 +177,7 @@ export function ProfilePage() {
       />
       <ProfileForm />
       <PasswordForm />
+      <TwoFactorCard />
     </Stack>
   );
 }

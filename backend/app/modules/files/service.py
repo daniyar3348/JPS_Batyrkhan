@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import PurePath
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import utcnow
@@ -120,6 +120,12 @@ class FileService:
         revision = await self.db.get(FileRevision, revision_id)
         if revision is None or revision.status != FileStatus.PROCESSING:
             return
+        # The browser's upload link stays valid for a while after the upload. The file is checked and kept
+        # under a new key that no link points to, so nobody can replace it after the checks.
+        upload_key = revision.storage_key
+        revision.storage_key = upload_key.rsplit("/", 1)[0] + f"/{uuid.uuid4().hex}{extension_of(upload_key)}"
+        await self.storage.copy(upload_key, revision.storage_key)
+        await enqueue(self.db, DELETE_OBJECTS, {"keys": [upload_key]})
         digest = await self.storage.digest(revision.storage_key)
         problem = content_problem(digest.head, extension_of(revision.original_name))
         if digest.size != revision.size_bytes:
@@ -166,19 +172,31 @@ class FileService:
         if original.status != FileStatus.READY:
             raise Conflict(f"“{source.name}” is not ready yet.", code="file_not_ready")
         extension = extension_of(original.original_name)
+        # Reviewers see this copy: the author's file name often carries their name, so it gets a neutral one.
+        same_kind = await self.db.scalar(
+            select(func.count())
+            .select_from(SubmissionFile)
+            .where(
+                SubmissionFile.review_round_id == review_round_id,
+                SubmissionFile.genre == source.genre,
+                SubmissionFile.file_stage == FileStage.REVIEW,
+            )
+        )
+        label = source.genre.replace("_", " ").capitalize()
+        neutral = f"{label} {(same_kind or 0) + 1}{extension}" if same_kind else f"{label}{extension}"
         record = SubmissionFile(
             submission_id=source.submission_id,
             file_stage=FileStage.REVIEW,
             review_round_id=review_round_id,
             source_file_id=source.id,
             genre=source.genre,
-            name=source.name,
+            name=neutral,
             uploaded_by_id=created_by_id,
         )
         record.revisions = [
             FileRevision(
                 storage_key=object_key(journal_id, source.submission_id, extension),
-                original_name=original.original_name,
+                original_name=neutral,
                 size_bytes=original.size_bytes,
                 content_type=original.content_type,
                 status=FileStatus.PROCESSING,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, Index, String, Text, func, true
+from sqlalchemy import BigInteger, ForeignKey, Index, String, Text, func, true
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -29,6 +29,14 @@ class User(TimestampMixin, Base):
     last_login_at: Mapped[datetime | None]
     failed_login_count: Mapped[int] = mapped_column(default=0, server_default="0")
     locked_until: Mapped[datetime | None]
+    # Two-factor sign-in with an authenticator app. Secrets are stored encrypted (app.core.security.seal).
+    totp_secret: Mapped[str | None] = mapped_column(String(255))
+    totp_pending_secret: Mapped[str | None] = mapped_column(String(255))  # being set up, not yet confirmed
+    totp_enabled_at: Mapped[datetime | None]
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger)  # the newest code used, so none is reused
+    totp_recovery_hashes: Mapped[list[str]] = mapped_column(
+        ARRAY(String(64)), default=list, server_default="{}"
+    )
 
     @property
     def full_name(self) -> str:
@@ -55,6 +63,7 @@ class TokenKind:
     EMAIL_VERIFICATION = "email_verification"
     PASSWORD_RESET = "password_reset"  # noqa: S105 - a token kind, not a password
     INVITATION = "invitation"
+    TWO_FACTOR = "two_factor"  # the password was right; the code from the app is still to come
 
 
 class UserToken(Base):

@@ -357,11 +357,18 @@ class PaymentService:
         provider = provider_for_method(self.settings, method)
         if provider is None:
             raise Conflict("This payment method is not offered.", code="method_unavailable")
+        # What is still owed: part may have come by bank transfer already.
+        received = sum(
+            (p.amount for p in invoice.payments if p.status == PaymentStatus.SUCCEEDED), Decimal("0")
+        )
+        due = invoice.total - received
+        if due <= 0:
+            raise Conflict("This invoice has been paid in full.", code="invoice_closed")
         payment = Payment(
             invoice_id=invoice.id,
             provider=provider.name,
             status=PaymentStatus.CREATED,
-            amount=invoice.total,
+            amount=due,
             currency=invoice.currency,
             created_by_id=actor.id,
         )
@@ -374,7 +381,7 @@ class PaymentService:
                 CheckoutRequest(
                     payment_id=payment.id,
                     invoice_number=invoice.number,
-                    amount=invoice.total,
+                    amount=due,
                     currency=invoice.currency,
                     description=invoice.description,
                     payer_email=invoice.payer_email,
@@ -485,6 +492,16 @@ class PaymentService:
                 journal_id=journal.id,
                 data={"received": str(received)},
             )
+            if received > invoice.total:
+                await self._mail_finance(
+                    journal,
+                    emails.ATTENTION.key,
+                    {
+                        "problems": f"{invoice.number} was overpaid: received "
+                        f"{format_money(received, invoice.currency)} for "
+                        f"{format_money(invoice.total, invoice.currency)}. Refund the difference if needed."
+                    },
+                )
         elif invoice.status in (InvoiceStatus.VOID, InvoiceStatus.WAIVED, InvoiceStatus.PAID):
             await self._mail_finance(
                 journal,
@@ -544,6 +561,8 @@ class PaymentService:
     async def _apply_notice(self, journal: Journal, provider_name: str, notice: ProviderNotice) -> str:
         if notice.kind == "ignored":
             return "ignored"
+        if notice.kind == "reversed":
+            return await self._reversed(journal, provider_name, notice)
         payment = await self._find_payment(provider_name, notice)
         if payment is None:
             logger.warning(
@@ -559,6 +578,33 @@ class PaymentService:
         if notice.kind == "failed":
             return await self.apply_status(journal, payment, ProviderStatus(kind="failed"))
         return "noted"
+
+    async def _reversed(self, journal: Journal, provider_name: str, notice: ProviderNotice) -> str:
+        """The provider says money went back to the payer. Refunds we made ourselves are expected; anything
+        else (a chargeback, a dispute, a refund in the provider's dashboard) goes to the finance managers,
+        who decide what happens to the invoice. Nothing is changed automatically."""
+        if notice.event_type.endswith("REFUNDED") and notice.capture_ref:
+            ours = await self.db.scalar(select(Refund.id).where(Refund.provider_ref == notice.capture_ref))
+            if ours is not None:
+                return "own refund"
+        payment = await self._find_payment(provider_name, notice)
+        invoice = await self.db.get(Invoice, payment.invoice_id) if payment is not None else None
+        amount = f"{notice.amount} {notice.currency}" if notice.amount is not None else "an amount"
+        where = (
+            f"invoice {invoice.number} (payment #{payment.id})"
+            if invoice and payment
+            else "an unknown payment"
+        )
+        await self._mail_finance(
+            journal,
+            emails.ATTENTION.key,
+            {
+                "problems": f"{provider_name}: {notice.event_type} for {where}: {amount} may have gone back to "
+                f"the payer (reference {notice.capture_ref or notice.event_id}). Check it in the provider's "
+                "dashboard; the invoice still shows the payment."
+            },
+        )
+        return "finance alerted"
 
     async def capture(self, payment_id: int) -> None:
         """Worker step: finish a payment the payer approved but did not come back from."""
@@ -860,10 +906,13 @@ class PaymentService:
         invoice.discount_percent = percent
         invoice.discount = amounts.discount
         invoice.tax = amounts.tax
+        changed = invoice.total != amounts.total
         invoice.total = amounts.total
         if amounts.total <= 0:
             invoice.status = InvoiceStatus.WAIVED
             invoice.waived_at = utcnow()
+        if changed or amounts.total <= 0:
+            # A checkout already started asks for the old amount: the payer starts a new one.
             for payment in invoice.payments:
                 if payment.status in (PaymentStatus.CREATED, PaymentStatus.PENDING):
                     payment.status = PaymentStatus.CANCELLED

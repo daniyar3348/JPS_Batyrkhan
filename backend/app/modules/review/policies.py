@@ -191,8 +191,8 @@ def reviewer_manuscript(submission: Submission, method: str) -> ReviewerManuscri
             for c in publication.contributors
             if c.in_byline
         ],
-        # The covering letter often names the authors; double-blind reviewers do not get it.
-        comments_for_editor=None if blind_to_authors else submission.comments_for_editor,
+        # The authors' note is addressed to the editors, not the reviewers (and it often names the authors).
+        comments_for_editor=None,
     )
 
 

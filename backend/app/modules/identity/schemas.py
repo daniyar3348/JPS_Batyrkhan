@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -55,6 +55,7 @@ class UserOut(BaseModel):
     biography: str
     interests: list[str]
     email_verified: bool
+    two_factor_enabled: bool
     created_at: datetime
 
     @classmethod
@@ -71,6 +72,7 @@ class UserOut(BaseModel):
             biography=user.biography,
             interests=list(user.interests),
             email_verified=user.email_verified_at is not None,
+            two_factor_enabled=user.totp_enabled_at is not None,
             created_at=user.created_at,
         )
 
@@ -154,3 +156,44 @@ class TokenInfoOut(BaseModel):
     kind: str
     email: str
     full_name: str
+
+
+Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=6, max_length=20)]
+
+
+class TwoFactorChallengeOut(BaseModel):
+    """The password was right; send the code from the authenticator app with this ticket."""
+
+    two_factor_required: Literal[True] = True
+    ticket: str
+
+
+class TwoFactorLoginIn(BaseModel):
+    ticket: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=200)]
+    # Six digits from the app, or one of the recovery codes.
+    code: Code
+
+
+class TwoFactorOut(BaseModel):
+    enabled: bool
+    enabled_at: datetime | None
+    recovery_codes_left: int
+    # One of the user's roles needs it: those roles wait until it is on.
+    required: bool
+
+
+class TwoFactorSetupOut(BaseModel):
+    secret: str
+    otpauth_uri: str
+
+
+class CodeIn(BaseModel):
+    code: Code
+
+
+class PasswordIn(BaseModel):
+    password: Annotated[str, StringConstraints(max_length=128)]
+
+
+class RecoveryCodesOut(BaseModel):
+    codes: list[str]

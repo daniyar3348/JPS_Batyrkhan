@@ -175,6 +175,7 @@ class MemberOut(BaseModel):
     is_active: bool
     email_verified: bool
     has_password: bool
+    two_factor_enabled: bool
     last_login_at: datetime | None
     created_at: datetime
     roles: list[Role]
@@ -193,6 +194,7 @@ class MemberOut(BaseModel):
             is_active=user.is_active,
             email_verified=user.email_verified_at is not None,
             has_password=user.password_hash is not None,
+            two_factor_enabled=user.totp_enabled_at is not None,
             last_login_at=user.last_login_at,
             created_at=user.created_at,
             roles=sorted(roles),
@@ -220,6 +222,8 @@ class MeOut(BaseModel):
     roles: list[Role]
     capabilities: list[Capability]
     csrf_token: str
+    # Roles the user holds but cannot use until they turn on two-factor sign-in.
+    roles_awaiting_two_factor: list[Role] = []
 
 
 class TemplateVariable(BaseModel):

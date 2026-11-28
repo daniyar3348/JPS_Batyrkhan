@@ -17,6 +17,7 @@ import hmac
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 from collections.abc import AsyncIterator
@@ -73,6 +74,10 @@ class Storage(Protocol):
         ...
 
     async def delete(self, key: str) -> None: ...
+
+    async def copy(self, source: str, target: str) -> None:
+        """Copy an object to a new key (the source stays)."""
+        ...
 
 
 def check_key(key: str) -> str:
@@ -207,6 +212,14 @@ class LocalStorage:
     async def delete(self, key: str) -> None:
         await asyncio.to_thread(self.path(key).unlink, missing_ok=True)
 
+    async def copy(self, source: str, target: str) -> None:
+        def run() -> None:
+            destination = self.path(target)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.path(source), destination)
+
+        await asyncio.to_thread(run)
+
 
 # --------------------------------------------------------------------------- S3
 
@@ -316,6 +329,14 @@ class S3Storage:
 
     async def delete(self, key: str) -> None:
         await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=check_key(key))
+
+    async def copy(self, source: str, target: str) -> None:
+        await asyncio.to_thread(
+            self.client.copy_object,
+            Bucket=self.bucket,
+            Key=check_key(target),
+            CopySource={"Bucket": self.bucket, "Key": check_key(source)},
+        )
 
 
 def create_storage(settings: Settings) -> Storage:

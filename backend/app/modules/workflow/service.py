@@ -218,6 +218,7 @@ class WorkflowService:
                 else RoundStatus.RESUBMIT_REQUESTED
             )
             current.revisions_submitted_at = None
+            await self.review.cancel_open_requests(journal, submission, current, actor)
 
         if rule.to_stage is not None:
             submission.stage = rule.to_stage

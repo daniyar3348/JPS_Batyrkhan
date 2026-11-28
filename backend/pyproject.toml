@@ -9,6 +9,7 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "asyncpg>=0.32.0",
     "boto3>=1.44.12",
+    "cryptography>=46",
     "defusedxml>=0.7.1",
     "fastapi>=0.165.0",
     "fpdf2>=2.9.0",
@@ -16,6 +17,7 @@ dependencies = [
     "pydantic-settings>=2.16.3",
     "pydantic[email]>=2.14.4",
     "pypdf>=7.2.0",
+    "sentry-sdk>=2.20,<3",
     "sqlalchemy[asyncio]>=2.1.9",
     "uvicorn[standard]>=0.54.0",
 ]

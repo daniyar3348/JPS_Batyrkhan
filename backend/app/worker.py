@@ -8,6 +8,7 @@ import signal
 from app import models, tasks  # noqa: F401 - the whole schema, and every task handler
 from app.core.config import get_settings
 from app.core.db import create_engine, create_session_factory
+from app.core.error_reporting import configure_error_reporting
 from app.core.jobs import JobContext, Worker
 from app.core.logging import configure_logging
 from app.core.security import configure_password_hashing
@@ -16,6 +17,7 @@ from app.core.security import configure_password_hashing
 async def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level, json_format=settings.log_json)
+    configure_error_reporting(settings, "worker")
     configure_password_hashing(
         time_cost=settings.argon2_time_cost,
         memory_kib=settings.argon2_memory_kib,

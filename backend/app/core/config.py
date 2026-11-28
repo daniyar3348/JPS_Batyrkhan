@@ -9,6 +9,18 @@ from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_SECRET_KEY = "development-only-secret-change-me"  # noqa: S105 - rejected in production
+# The journal roles (app.modules.journals.permissions.Role); core cannot import modules.
+RoleName = Literal[
+    "admin",
+    "editor_in_chief",
+    "section_editor",
+    "reviewer",
+    "author",
+    "copyeditor",
+    "layout_editor",
+    "proofreader",
+    "finance_manager",
+]
 
 
 class Settings(BaseSettings):
@@ -36,6 +48,9 @@ class Settings(BaseSettings):
 
     login_max_failures: int = 10
     login_lockout_minutes: int = 15
+    # Roles that work only once the user has turned on two-factor sign-in; until then the user keeps
+    # their other roles (author, reviewer) and is asked to set it up.
+    two_factor_required_roles: list[RoleName] = []
     password_reset_ttl_minutes: int = 60
     email_verification_ttl_hours: int = 72
     invitation_ttl_days: int = 7
@@ -96,7 +111,10 @@ class Settings(BaseSettings):
     # Without a URL nothing is sent. The secret signs each request (HMAC-SHA256).
     site_revalidate_url: str | None = None
     site_revalidate_secret: SecretStr | None = None
+    # Error reports (Sentry). Without a DSN nothing is sent; with one, no personal data is (core/error_reporting.py).
+    sentry_dsn: SecretStr | None = None
     # How long caches may keep public API responses (seconds), and serve stale ones while refreshing.
+
     public_cache_seconds: int = 60
     public_stale_seconds: int = 600
 
@@ -120,6 +138,11 @@ class Settings(BaseSettings):
             problems.append("JPS_PAYMENTS_TEST_PROVIDER must be false")
         if self.paypal_client_id and self.paypal_mode != "live":
             problems.append("JPS_PAYPAL_MODE must be live")
+        if self.api_docs_enabled:
+            # The docs page loads scripts from a CDN on the workspace's own origin.
+            problems.append("JPS_API_DOCS_ENABLED must be false")
+        if "admin" not in self.two_factor_required_roles:
+            problems.append('JPS_TWO_FACTOR_REQUIRED_ROLES must include "admin"')
         if self.crossref_mode == "fake":
             problems.append("JPS_CROSSREF_MODE must not be fake")
         if self.site_revalidate_url and not self.site_revalidate_secret:

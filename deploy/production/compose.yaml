@@ -1,0 +1,164 @@
+# Production: one VPS (2 vCPU, 4 GB), Docker Compose. See docs/OPERATIONS.md.
+# Memory limits keep one runaway process from taking the whole server (about 3.7 GB in total).
+#
+#   cp .env.example .env   # fill in, keep a copy of the secrets in the journal's password manager
+#   ./ops.sh deploy
+#
+# Images are built by CI (.github/workflows/docker.yml) and pulled from GitHub's registry.
+
+name: jps
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "20m", max-file: "5" }
+
+x-backend: &backend
+  image: ${JPS_IMAGE_PREFIX:-ghcr.io/daniyar3348/jps_batyrkhan}/backend:${JPS_VERSION:-latest}
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    JPS_ENVIRONMENT: production
+    JPS_DATABASE_URL: postgresql+asyncpg://jps:${POSTGRES_PASSWORD}@db:5432/jps
+    JPS_DATABASE_POOL_SIZE: "8"
+    JPS_WORKSPACE_URL: https://${WORKSPACE_DOMAIN}
+    JPS_SITE_REVALIDATE_URL: http://site:3000/api/revalidate
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  logging: *logging
+
+services:
+  # TLS for both domains (Let's Encrypt, renewed automatically) and HSTS. The only service with open ports.
+  caddy:
+    mem_limit: 128m
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      WORKSPACE_DOMAIN: ${WORKSPACE_DOMAIN}
+      SITE_DOMAIN: ${SITE_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+      # Only proxies in front of Caddy (Cloudflare's ranges); by default none, so nobody can claim an address.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [web, site]
+    logging: *logging
+
+  db:
+    mem_limit: 1200m
+    image: ${JPS_IMAGE_PREFIX:-ghcr.io/daniyar3348/jps_batyrkhan}/postgres:${JPS_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jps
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: jps
+      PGBACKREST_REPO_TYPE: s3
+      PGBACKREST_REPO_PATH: ${PGBACKREST_REPO_PATH:-/pgbackrest}
+      PGBACKREST_S3_ENDPOINT: ${PGBACKREST_S3_ENDPOINT}
+      PGBACKREST_S3_BUCKET: ${PGBACKREST_S3_BUCKET}
+      PGBACKREST_S3_REGION: ${PGBACKREST_S3_REGION:-us-east-1}
+      PGBACKREST_S3_KEY: ${PGBACKREST_S3_KEY}
+      PGBACKREST_S3_KEY_SECRET: ${PGBACKREST_S3_KEY_SECRET}
+      PGBACKREST_S3_URI_STYLE: ${PGBACKREST_S3_URI_STYLE:-path}
+      PGBACKREST_CIPHER_PASS: ${PGBACKREST_CIPHER_PASS}
+    # Sized for a 4 GB server (about 1 GB for PostgreSQL). WAL goes to the backup bucket at least every
+    # 5 minutes (archive_timeout), so losing the server loses at most 5 minutes of work.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=1GB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - max_connections=80
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=300
+      - -c
+      - archive_command=test ! -f /etc/pgbackrest/pgbackrest.conf || pgbackrest --stanza=jps archive-push %p
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - log_min_duration_statement=500
+    shm_size: 256mb
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jps -d jps"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  migrate:
+    mem_limit: 512m
+    image: ${JPS_IMAGE_PREFIX:-ghcr.io/daniyar3348/jps_batyrkhan}/backend:${JPS_VERSION:-latest}
+    command: ["alembic", "upgrade", "head"]
+    env_file: .env
+    environment:
+      JPS_ENVIRONMENT: production
+      JPS_DATABASE_URL: postgresql+asyncpg://jps:${POSTGRES_PASSWORD}@db:5432/jps
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *logging
+
+  api:
+    mem_limit: 768m
+    <<: *backend
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    mem_limit: 512m
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+
+  # The workspace (static files) and the API, OAI-PMH and public API behind nginx (rate limits, microcache).
+  web:
+    mem_limit: 128m
+    image: ${JPS_IMAGE_PREFIX:-ghcr.io/daniyar3348/jps_batyrkhan}/workspace:${JPS_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      # The S3 bucket's address: browsers upload files straight to it (Content-Security-Policy connect-src).
+      JPS_STORAGE_ORIGIN: ${JPS_STORAGE_ORIGIN}
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *logging
+
+  site:
+    mem_limit: 512m
+    image: ${JPS_IMAGE_PREFIX:-ghcr.io/daniyar3348/jps_batyrkhan}/site:${JPS_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      JPS_API_URL: http://api:8000
+      JPS_PUBLIC_API_URL: https://${WORKSPACE_DOMAIN}
+      JPS_SITE_URL: https://${SITE_DOMAIN}
+      JPS_WORKSPACE_URL: https://${WORKSPACE_DOMAIN}
+      JPS_REVALIDATE_SECRET: ${JPS_SITE_REVALIDATE_SECRET}
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *logging
+
+volumes:
+  db-data:
+  caddy-data:
+  caddy-config:

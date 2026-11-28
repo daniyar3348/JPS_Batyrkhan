@@ -33,6 +33,12 @@ _OOXML_APP = re.compile(rb"(<(Company|Manager)[^>]*>)(.*?)(</\2>)", re.S)
 # Authors of tracked changes and comments: w:author="Jane Doe" w:initials="JD"
 _OOXML_ATTRS = re.compile(rb'\b(w:author|w:initials|author|w15:userId|w15:providerId)="[^"]*"')
 _OOXML_PERSON = re.compile(rb'(<w15:person\b[^>]*\bw15:author=)"[^"]*"')
+# Excel: comment authors are elements (<authors><author>Jane Doe</author></authors>), and the people of
+# threaded comments live in xl/persons/person.xml (displayName, userId: often an e-mail address).
+_XLSX_COMMENT_AUTHOR = re.compile(rb"(<author>)(.*?)(</author>)", re.S)
+_XLSX_PERSON = re.compile(rb'\b(displayName|userId|providerId)="[^"]*"')
+# Custom document properties may hold anything (often the author or the institution).
+_OOXML_CUSTOM_VALUE = re.compile(rb"(<vt:lpwstr>)(.*?)(</vt:lpwstr>)", re.S)
 
 
 def _ooxml_part(name: str, data: bytes) -> bytes:
@@ -40,6 +46,12 @@ def _ooxml_part(name: str, data: bytes) -> bytes:
         return _OOXML_CORE.sub(lambda m: m.group(1) + m.group(4), data)
     if name == "docProps/app.xml":
         return _OOXML_APP.sub(lambda m: m.group(1) + m.group(4), data)
+    if name == "docProps/custom.xml":
+        return _OOXML_CUSTOM_VALUE.sub(lambda m: m.group(1) + m.group(3), data)
+    if name.startswith("xl/comments") and name.endswith(".xml"):
+        data = _XLSX_COMMENT_AUTHOR.sub(lambda m: m.group(1) + ANONYMOUS.encode() + m.group(3), data)
+    if name.startswith("xl/persons/") and name.endswith(".xml"):
+        data = _XLSX_PERSON.sub(lambda m: m.group(1) + b'="' + ANONYMOUS.encode() + b'"', data)
     if name.endswith(".xml") and (name.startswith(("word/", "xl/", "ppt/"))):
         data = _OOXML_PERSON.sub(rb'\1"' + ANONYMOUS.encode() + b'"', data)
         return _OOXML_ATTRS.sub(

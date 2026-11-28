@@ -71,6 +71,11 @@ VERIFY_HEADERS = {
 }
 
 
+# Money going back to the payer without our refund flow: a reversal (chargeback) or a refund made in
+# PayPal's dashboard. Disputes (CUSTOMER.DISPUTE.*) are reported too, before any money moves.
+REVERSAL_EVENTS = ("PAYMENT.CAPTURE.REVERSED", "PAYMENT.CAPTURE.REFUNDED")
+
+
 class PayPalProvider:
     name = "paypal"
     label = "PayPal"
@@ -258,6 +263,19 @@ class PayPalProvider:
                     **notice,
                     kind="succeeded" if event_type.endswith("COMPLETED") else "failed",
                     provider_ref=order_id,
+                    payment_id=int(custom) if custom and str(custom).isdigit() else None,
+                    capture_ref=resource.get("id"),
+                    amount=Decimal(amount["value"]) if "value" in amount else None,
+                    currency=amount.get("currency_code"),
+                )
+            ]
+        if event_type in REVERSAL_EVENTS or event_type.startswith("CUSTOMER.DISPUTE."):
+            amount = resource.get("amount", {}) or resource.get("dispute_amount", {}) or {}
+            custom = resource.get("custom_id")
+            return [
+                ProviderNotice(
+                    **notice,
+                    kind="reversed",
                     payment_id=int(custom) if custom and str(custom).isdigit() else None,
                     capture_ref=resource.get("id"),
                     amount=Decimal(amount["value"]) if "value" in amount else None,

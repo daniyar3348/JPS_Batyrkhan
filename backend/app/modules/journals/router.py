@@ -356,6 +356,21 @@ async def update_user(
     return MemberOut.of(user, roles)
 
 
+@router.delete("/users/{user_id}/two-factor", tags=["users"])
+async def reset_user_two_factor(
+    user_id: int,
+    principal: Principal = Depends(require(Capability.USERS_MANAGE)),
+    service: JournalService = Depends(get_journal_service),
+    db: AsyncSession = Depends(get_db),
+) -> MemberOut:
+    """Turn off someone's two-factor sign-in when they lost their phone and their recovery codes. They are
+    signed out everywhere and set it up again after signing in with their password."""
+    user, roles = await service.get_member(principal.journal, user_id)
+    await service.reset_two_factor(principal.journal, user, actor=principal.user)
+    await db.commit()
+    return MemberOut.of(user, roles)
+
+
 @router.post("/users/{user_id}/invitation", status_code=202, tags=["users"])
 async def resend_invitation(
     user_id: int,

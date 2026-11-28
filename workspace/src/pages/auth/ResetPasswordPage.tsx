@@ -1,11 +1,13 @@
 import { Alert, Anchor, Button, Center, Loader, PasswordInput, Stack, Text, Title } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, errorMessage, unwrap } from "../../api";
 import { applySession } from "../../auth";
 import { ConsentFields } from "../../components/ConsentFields";
 import { PASSWORD_MIN_LENGTH, showRequestError, validatePassword } from "../../lib/forms";
+import { needsCode, TwoFactorStep } from "./TwoFactorStep";
 
 /** Choose a new password from an e-mailed link. Invitation links also ask for the consents. */
 function SetPasswordPage({ invitation }: { invitation: boolean }) {
@@ -13,6 +15,7 @@ function SetPasswordPage({ invitation }: { invitation: boolean }) {
   const token = params.get("token") ?? "";
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [ticket, setTicket] = useState<string | null>(null);
 
   const link = useQuery({
     queryKey: ["token-info", token],
@@ -42,12 +45,30 @@ function SetPasswordPage({ invitation }: { invitation: boolean }) {
   const save = useMutation({
     mutationFn: ({ confirm: _confirm, ...values }: typeof form.values) =>
       unwrap(api.POST("/api/v1/auth/password-reset/confirm", { body: { token, ...values } })),
-    onSuccess: (session) => {
-      applySession(queryClient, session);
+    onSuccess: (result) => {
+      if (needsCode(result)) {
+        // The new password is set; two-factor sign-in still asks for the code.
+        setTicket(result.ticket);
+        return;
+      }
+      applySession(queryClient, result);
       navigate("/", { replace: true });
     },
     onError: (error) => showRequestError(error, form),
   });
+
+  if (ticket) {
+    return (
+      <TwoFactorStep
+        ticket={ticket}
+        onSignedIn={(me) => {
+          applySession(queryClient, me);
+          navigate("/", { replace: true });
+        }}
+        onRestart={() => navigate("/login", { replace: true })}
+      />
+    );
+  }
 
   const title = isInvitation ? "Accept your invitation" : "Choose a new password";
   if (!token || link.isError) {

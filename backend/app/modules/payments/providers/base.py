@@ -40,7 +40,9 @@ class CheckoutRequest:
     cancel_url: str
 
 
-EventKind = Literal["succeeded", "failed", "approved", "refunded", "ignored"]
+# "reversed": money went back to the payer outside our refunds (chargeback, dispute, refund made in the
+# provider's dashboard): the finance managers must look at it.
+EventKind = Literal["succeeded", "failed", "approved", "refunded", "reversed", "ignored"]
 
 
 @dataclass(frozen=True)

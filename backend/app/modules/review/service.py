@@ -19,13 +19,13 @@ from app.core.errors import Conflict, FieldError, NotFound, ValidationFailed
 from app.core.storage import PresignedUpload, Storage
 from app.modules.audit.service import AuditService
 from app.modules.files.models import FileStage, FileStatus, SubmissionFile
-from app.modules.files.service import FileService
-from app.modules.files.types import Genre
+from app.modules.files.service import FileService, clean_file_name
+from app.modules.files.types import Genre, extension_of
 from app.modules.identity.models import User
 from app.modules.journals.email_templates import Rendered, fill
 from app.modules.journals.models import Journal
 from app.modules.journals.permissions import Role
-from app.modules.journals.review_settings import ReviewSettings, review_settings
+from app.modules.journals.review_settings import ReviewMethod, ReviewSettings, review_settings
 from app.modules.journals.schemas import InviteIn as MemberInviteIn
 from app.modules.journals.service import JournalService
 from app.modules.journals.submission_settings import submission_settings
@@ -149,6 +149,13 @@ class ReviewService:
         """End a round. Requests still open are cancelled and their reviewers told."""
         review_round.status = RoundStatus.CLOSED
         review_round.closed_at = utcnow()
+        await self.cancel_open_requests(journal, submission, review_round, actor)
+
+    async def cancel_open_requests(
+        self, journal: Journal, submission: Submission, review_round: ReviewRound, actor: User
+    ) -> None:
+        """The editor decided without the reviews still being written: cancel them and tell the reviewers.
+        Otherwise a review sent later would reach the authors without an editor having read it."""
         for assignment in await self.assignments(submission.id, round_id=review_round.id):
             if assignment.status in OPEN_STATUSES:
                 await self._cancel(journal, submission, assignment, actor, notify=True)
@@ -176,6 +183,14 @@ class ReviewService:
         if len(sources) != len(set(file_ids)):
             raise ValidationFailed(
                 "Some of the chosen files do not belong to this manuscript.", code="file_not_found"
+            )
+        # The title page and the cover letter name the authors: never for reviewers who must not know them.
+        if review_settings(journal).method == ReviewMethod.DOUBLE_BLIND and any(
+            s.genre in (Genre.TITLE_PAGE, Genre.COVER_LETTER) for s in sources
+        ):
+            raise ValidationFailed(
+                "The title page and the cover letter name the authors: they cannot go to double-blind reviewers.",
+                code="file_names_authors",
             )
         copies = [
             await self.files.create_review_copy(
@@ -767,11 +782,13 @@ class ReviewService:
         )
         if len(existing) >= MAX_ATTACHMENTS:
             raise Conflict(f"A review can have at most {MAX_ATTACHMENTS} files.", code="too_many_files")
+        # The authors see these files: the reviewer's own file name may carry their name.
+        neutral = f"Reviewer attachment {len(existing) + 1}{extension_of(clean_file_name(data.file_name))}"
         return await self.files.request_upload(
             journal_id=journal.id,
             submission_id=submission.id,
             genre=Genre.SUPPLEMENTARY,
-            file_name=data.file_name,
+            file_name=neutral,
             size=data.size,
             max_size_mb=submission_settings(journal).max_file_size_mb,
             uploaded_by_id=user.id,

@@ -288,7 +288,8 @@ async def test_open_and_single_blind_reviews_show_names(office: Office, run_jobs
     single = await invite(office, round_id, office.reviewer_user.id, method="single_blind")
     page = (await office.reviewer.get(f"/api/v1/reviews/{single['id']}")).json()
     assert page["manuscript"]["authors"] == ["Asel Author (Nazarbayev University)"]
-    assert page["manuscript"]["comments_for_editor"] == "Thank you."
+    # The authors' note is for the editors, whatever the review method.
+    assert page["manuscript"]["comments_for_editor"] is None
 
     open_review = await invite(office, round_id, office.other_reviewer.id, method="open")
     await write_review(office.reviewer, single["id"], run_jobs)

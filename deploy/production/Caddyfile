@@ -1,0 +1,53 @@
+# TLS termination for the workspace and the journal site. Certificates come from Let's Encrypt and renew
+# themselves. Behind Cloudflare, use SSL mode "Full (strict)" and set TRUSTED_PROXIES to Cloudflare's
+# address ranges (https://www.cloudflare.com/ips/), so the readers' real addresses reach the rate limits.
+{
+	email {$ACME_EMAIL}
+	servers {
+		trusted_proxies static {$TRUSTED_PROXIES}
+		client_ip_headers CF-Connecting-IP X-Forwarded-For
+	}
+}
+
+(common) {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	# Without query strings: links from e-mails carry tokens (password reset, invitations).
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete token
+				}
+			}
+		}
+	}
+}
+
+{$WORKSPACE_DOMAIN} {
+	import common
+	# Uploads of manuscripts and galleys go to S3 directly; only local-storage setups need large bodies here.
+	request_body {
+		max_size 210MB
+	}
+	# nginx rate-limits by this address (it only trusts it from the Docker network).
+	reverse_proxy web:80 {
+		header_up X-Real-IP {client_ip}
+	}
+}
+
+{$SITE_DOMAIN} {
+	import common
+	# Readers only read; the platform's rebuild requests are small.
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy site:3000 {
+		header_up X-Real-IP {client_ip}
+	}
+}

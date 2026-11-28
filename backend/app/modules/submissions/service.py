@@ -29,7 +29,7 @@ from app.modules.identity.models import User
 from app.modules.identity.schemas import UserSummary
 from app.modules.journals.deps import Principal
 from app.modules.journals.models import Journal, SectionEditor
-from app.modules.journals.permissions import Capability, Role
+from app.modules.journals.permissions import SECTION_EDITOR_ROLES, Capability, Role
 from app.modules.journals.service import JournalService
 from app.modules.journals.submission_settings import SubmissionSettings, submission_settings
 from app.modules.similarity.models import CheckStatus, SimilarityCheck
@@ -428,7 +428,11 @@ class SubmissionService:
         unlinked = {c.email: c for c in publication.contributors if c.user_id is None}
         if not unlinked:
             return
-        for user in (await self.db.scalars(select(User).where(User.email.in_(list(unlinked))))).all():
+        # Only confirmed addresses: anyone can register an account with a co-author's address.
+        accounts = await self.db.scalars(
+            select(User).where(User.email.in_(list(unlinked)), User.email_verified_at.is_not(None))
+        )
+        for user in accounts.all():
             unlinked[user.email].user_id = user.id
 
     async def _notify_submitted(self, journal: Journal, submission: Submission) -> None:
@@ -515,10 +519,13 @@ class SubmissionService:
     ) -> tuple[Sequence[Submission], str | None]:
         """Submissions the user started, plus submitted ones that list them as an author."""
         user = principal.user
+        listed = Contributor.user_id == user.id
+        if user.email_verified_at is not None:
+            listed = or_(listed, Contributor.email == user.email)
         coauthored = (
             select(Publication.submission_id)
             .join(Contributor, Contributor.publication_id == Publication.id)
-            .where(Contributor.user_id == user.id)
+            .where(listed)
         )
         query = select(Submission).where(
             Submission.journal_id == principal.journal.id,
@@ -687,7 +694,13 @@ def summary_of(
 async def editors_to_notify(journals: JournalService, submission: Submission) -> list[User]:
     """The manuscript's editors; while nobody is assigned, the editors-in-chief. Never its authors."""
     author_emails = {c.email for c in submission.publication.contributors} | {submission.submitter.email}
-    editors = [p.user for p in submission.participants if p.role == ParticipantRole.EDITOR]
+    editors = [
+        p.user
+        for p in submission.participants
+        if p.role == ParticipantRole.EDITOR
+        # Only people who still hold an editor's role in the journal.
+        and await journals.roles_of(submission.journal_id, p.user_id) & SECTION_EDITOR_ROLES
+    ]
     if not editors:
         editors = list(await journals.users_with_role(submission.journal_id, Role.EDITOR_IN_CHIEF))
     seen: set[int] = set()

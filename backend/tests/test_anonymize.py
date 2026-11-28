@@ -54,6 +54,30 @@ def test_docx_metadata_tracked_changes_and_comments() -> None:
     assert b'w:author="Anonymous"' in parts["word/comments.xml"]
 
 
+def test_xlsx_comment_authors_and_people() -> None:
+    xlsx = make_zip(
+        {
+            "[Content_Types].xml": b"<Types/>",
+            "docProps/core.xml": b"<cp:coreProperties><dc:creator>Jane Doe</dc:creator></cp:coreProperties>",
+            "docProps/custom.xml": (
+                b'<Properties><property name="Owner"><vt:lpwstr>Jane Doe</vt:lpwstr></property></Properties>'
+            ),
+            "xl/worksheets/sheet1.xml": b"<worksheet><sheetData><row><c><v>42</v></c></row></sheetData></worksheet>",
+            "xl/comments1.xml": b"<comments><authors><author>Jane Doe</author></authors></comments>",
+            "xl/persons/person.xml": (
+                b'<personList><person displayName="Jane Doe" id="{1}" userId="jane@example.org" '
+                b'providerId="AD"/></personList>'
+            ),
+        }
+    )
+    result, removed = strip(xlsx, ".xlsx")
+    assert removed
+    parts = unpacked(result)
+    assert all(NAME not in content and b"jane@example.org" not in content for content in parts.values())
+    assert b"<author>Anonymous</author>" in parts["xl/comments1.xml"]
+    assert b"<v>42</v>" in parts["xl/worksheets/sheet1.xml"]
+
+
 def test_odt_keeps_mimetype_first_and_removes_creators() -> None:
     odt = make_zip(
         {

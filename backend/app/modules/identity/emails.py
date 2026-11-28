@@ -52,3 +52,20 @@ def invitation(
             f"{journal_name}\n"
         ),
     )
+
+
+def two_factor_changed(*, name: str, journal_name: str, on: bool, by: str | None) -> EmailText:
+    if on:
+        what = "Two-factor sign-in is now on for your account. Signing in will ask for a code from your app."
+    elif by:
+        what = f"{by} turned off two-factor sign-in for your account, for example after a lost phone."
+    else:
+        what = "Two-factor sign-in was turned off for your account."
+    return EmailText(
+        subject=f"Two-factor sign-in {'turned on' if on else 'turned off'} at {journal_name}",
+        text=(
+            f"Dear {name},\n\n{what}\n\n"
+            "If you did not expect this, change your password at once and tell the journal's administrator.\n\n"
+            f"{journal_name}\n"
+        ),
+    )

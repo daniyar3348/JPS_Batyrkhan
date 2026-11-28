@@ -13,11 +13,20 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import totp
 from app.core.config import Settings
 from app.core.context import client_ip_var, user_agent_var
 from app.core.db import utcnow
 from app.core.errors import BadRequest, Conflict, FieldError, NotFound, TooManyRequests, ValidationFailed
-from app.core.security import hash_password, hash_token, new_token, password_needs_rehash, verify_password
+from app.core.security import (
+    hash_password_async,
+    hash_token,
+    new_token,
+    password_needs_rehash,
+    seal,
+    unseal,
+    verify_password_async,
+)
 from app.modules.identity import emails
 from app.modules.identity.models import AuthSession, Consent, ConsentKind, TokenKind, User, UserToken
 from app.modules.identity.schemas import ProfileUpdate
@@ -25,6 +34,7 @@ from app.modules.notifications.service import queue_email
 
 SESSION_TOUCH_INTERVAL = timedelta(minutes=5)
 RESEND_INTERVAL = timedelta(minutes=1)
+TWO_FACTOR_TICKET_TTL = timedelta(minutes=5)
 INVALID_LINK = "This link is invalid or has expired. Request a new one."
 
 
@@ -67,7 +77,7 @@ class IdentityService:
             raise Conflict("An account with this e-mail address already exists.", code="email_taken")
         user = User(
             email=email,
-            password_hash=hash_password(password) if password else None,
+            password_hash=await hash_password_async(password) if password else None,
             given_name=given_name,
             family_name=family_name,
             affiliation=affiliation,
@@ -106,22 +116,152 @@ class IdentityService:
         user = await self.get_by_email(email)
         now = utcnow()
         if user is None or not user.is_active:
-            verify_password(None, password)  # same cost as a real check
+            await verify_password_async(None, password)  # same cost as a real check
             return LoginResult(user=None)
         if user.locked_until and user.locked_until > now:
             return LoginResult(user=None, locked_until=user.locked_until)
-        if not verify_password(user.password_hash, password):
-            user.failed_login_count += 1
-            if user.failed_login_count >= self.settings.login_max_failures:
-                user.locked_until = now + timedelta(minutes=self.settings.login_lockout_minutes)
-                user.failed_login_count = 0
-                return LoginResult(user=None, locked_until=user.locked_until)
-            return LoginResult(user=None)
+        if not await verify_password_async(user.password_hash, password):
+            return LoginResult(user=None, locked_until=await self._count_failure(user, now))
+        if user.totp_enabled_at is None:
+            # With two-factor sign-in the count is cleared only after the code, or a known password would
+            # allow unlimited guesses at the code.
+            user.failed_login_count = 0
+            user.locked_until = None
+        if user.password_hash and password_needs_rehash(user.password_hash):
+            user.password_hash = await hash_password_async(password)
+        return LoginResult(user=user)
+
+    async def _count_failure(self, user: User, now: datetime) -> datetime | None:
+        """Count a wrong password or code; returns the end of the lockout when this one starts it."""
+        # One statement in the database: parallel attempts cannot overwrite each other's count.
+        failures = await self.db.scalar(
+            update(User)
+            .where(User.id == user.id)
+            .values(failed_login_count=User.failed_login_count + 1)
+            .returning(User.failed_login_count)
+        )
+        if (failures or 0) < self.settings.login_max_failures:
+            return None
+        locked_until = now + timedelta(minutes=self.settings.login_lockout_minutes)
+        await self.db.execute(
+            update(User).where(User.id == user.id).values(locked_until=locked_until, failed_login_count=0)
+        )
+        return locked_until
+
+    # ------------------------------------------------------------------ two-factor sign-in
+
+    async def start_two_factor(self, user: User) -> str:
+        """The password was right: a short-lived ticket for the second step (the code from the app)."""
+        return await self._issue_token(user, TokenKind.TWO_FACTOR, TWO_FACTOR_TICKET_TTL)
+
+    async def complete_two_factor(self, ticket: str, code: str) -> LoginResult:
+        """Check the code (or a recovery code) for a ticket. The caller must commit, as for passwords."""
+        record, user = await self._find_token(ticket, (TokenKind.TWO_FACTOR,))
+        now = utcnow()
+        if user.locked_until and user.locked_until > now:
+            return LoginResult(user=None, locked_until=user.locked_until)
+        if not await self._check_code(user, code, now):
+            locked_until = await self._count_failure(user, now)
+            if locked_until is not None:
+                record.used_at = now
+            return LoginResult(user=None, locked_until=locked_until)
+        record.used_at = now
         user.failed_login_count = 0
         user.locked_until = None
-        if user.password_hash and password_needs_rehash(user.password_hash):
-            user.password_hash = hash_password(password)
+        await self.db.flush()
         return LoginResult(user=user)
+
+    def _sealed(self, value: str | None) -> str | None:
+        return unseal(value, key=self.settings.secret_key.get_secret_value()) if value else None
+
+    async def _check_code(self, user: User, code: str, now: datetime) -> bool:
+        # Locked, so the same code sent twice at once is accepted only once.
+        await self.db.refresh(user, with_for_update=True)
+        secret = self._sealed(user.totp_secret)
+        if user.totp_enabled_at is None or secret is None:
+            return False
+        compact = code.replace(" ", "").replace("-", "")
+        if compact.isdigit():
+            step = totp.verify(secret, compact, now, last_step=user.totp_last_step)
+            if step is None:
+                return False
+            user.totp_last_step = step
+            return True
+        hashed = totp.hash_recovery_code(code)
+        if hashed not in user.totp_recovery_hashes:
+            return False
+        user.totp_recovery_hashes = [h for h in user.totp_recovery_hashes if h != hashed]
+        return True
+
+    async def begin_two_factor_setup(self, user: User, *, issuer: str) -> tuple[str, str]:
+        """A new key for the authenticator app: the key itself (to type in) and the link for the QR code."""
+        if user.totp_enabled_at is not None:
+            raise Conflict("Two-factor sign-in is already on.", code="two_factor_enabled")
+        secret = totp.new_secret()
+        user.totp_pending_secret = seal(secret, key=self.settings.secret_key.get_secret_value())
+        await self.db.flush()
+        return secret, totp.provisioning_uri(secret, account=user.email, issuer=issuer)
+
+    async def enable_two_factor(self, user: User, code: str) -> list[str]:
+        """Turn it on once the app shows a correct code. Returns the recovery codes, shown only this once."""
+        if user.totp_enabled_at is not None:
+            raise Conflict("Two-factor sign-in is already on.", code="two_factor_enabled")
+        pending = self._sealed(user.totp_pending_secret)
+        if pending is None:
+            raise Conflict("Start the set-up again.", code="two_factor_setup_missing")
+        now = utcnow()
+        step = totp.verify(pending, code, now, last_step=None)
+        if step is None:
+            raise ValidationFailed(
+                "The code is not correct. Check that the time on your phone is set automatically.",
+                code="invalid_code",
+                errors=[FieldError(field="code", message="Incorrect code")],
+            )
+        user.totp_secret = user.totp_pending_secret
+        user.totp_pending_secret = None
+        user.totp_enabled_at = now
+        user.totp_last_step = step
+        codes = totp.new_recovery_codes()
+        user.totp_recovery_hashes = [totp.hash_recovery_code(c) for c in codes]
+        await self.db.flush()
+        return codes
+
+    async def new_recovery_codes(self, user: User, *, password: str) -> list[str]:
+        await self._confirm_password(user, password)
+        if user.totp_enabled_at is None:
+            raise Conflict("Two-factor sign-in is off.", code="two_factor_disabled")
+        codes = totp.new_recovery_codes()
+        user.totp_recovery_hashes = [totp.hash_recovery_code(c) for c in codes]
+        await self.db.flush()
+        return codes
+
+    async def disable_two_factor(self, user: User, *, password: str) -> None:
+        await self._confirm_password(user, password)
+        await self.reset_two_factor(user)
+
+    async def notify_two_factor_change(
+        self, user: User, *, journal_name: str, on: bool, by: str | None
+    ) -> None:
+        """Tell the user by e-mail, so a change they did not make does not go unnoticed."""
+        text = emails.two_factor_changed(name=user.full_name, journal_name=journal_name, on=on, by=by)
+        await queue_email(self.db, to=user.email, subject=text.subject, text=text.text)
+
+    async def reset_two_factor(self, user: User) -> None:
+        """Turn it off (the user's own choice, or an administrator's when the phone is lost)."""
+        user.totp_secret = None
+        user.totp_pending_secret = None
+        user.totp_enabled_at = None
+        user.totp_last_step = None
+        user.totp_recovery_hashes = []
+        await self.db.flush()
+
+    async def _confirm_password(self, user: User, password: str) -> None:
+        if not await verify_password_async(user.password_hash, password):
+            raise ValidationFailed(
+                "The password is incorrect.",
+                code="wrong_password",
+                errors=[FieldError(field="password", message="Incorrect password")],
+            )
 
     async def create_session(self, user: User) -> tuple[AuthSession, str]:
         """Start a login session. Every way of signing in (password, registration, reset link) ends here."""
@@ -178,13 +318,13 @@ class IdentityService:
     # ------------------------------------------------------------------ passwords
 
     async def change_password(self, user: User, *, current: str, new: str, keep_session_id: int) -> None:
-        if not verify_password(user.password_hash, current):
+        if not await verify_password_async(user.password_hash, current):
             raise ValidationFailed(
                 "The current password is incorrect.",
                 code="wrong_password",
                 errors=[FieldError(field="current_password", message="Incorrect password")],
             )
-        user.password_hash = hash_password(new)
+        user.password_hash = await hash_password_async(new)
         await self.revoke_user_sessions(user.id, keep_session_id=keep_session_id)
         await self.db.flush()
 
@@ -216,9 +356,11 @@ class IdentityService:
                 )
             await self.record_consents(user, version=consent_version)
         record.used_at = utcnow()
-        user.password_hash = hash_password(password)
-        user.failed_login_count = 0
-        user.locked_until = None
+        user.password_hash = await hash_password_async(password)
+        if user.totp_enabled_at is None:
+            # A reset ends a lockout, but not one that guards the code: the code is still to be entered.
+            user.failed_login_count = 0
+            user.locked_until = None
         # Opening a link sent to the address proves the user controls it.
         user.email_verified_at = user.email_verified_at or utcnow()
         await self.revoke_user_sessions(user.id)

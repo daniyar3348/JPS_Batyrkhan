@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseRequest, sign, validSignature } from "./signature";
+import { MAX_BODY_BYTES, parseRequest, readLimited, sign, validSignature } from "./signature";
 
 describe("revalidation requests", () => {
   const body = JSON.stringify({ paths: ["/", "/articles/a"], sent_at: "2026-11-27T10:00:00+00:00" });
@@ -25,5 +25,23 @@ describe("revalidation requests", () => {
       parseRequest(JSON.stringify({ paths: ["articles"], sent_at: "2026-11-27T10:01:00Z" }), now),
     ).toBeNull();
     expect(parseRequest("not json", now)).toBeNull();
+  });
+});
+
+describe("reading the body", () => {
+  it("reads small bodies and refuses large ones without reading them whole", async () => {
+    const small = new Request("http://site/api/revalidate", { method: "POST", body: '{"paths":["/"]}' });
+    expect(await readLimited(small)).toBe('{"paths":["/"]}');
+    const declared = new Request("http://site/api/revalidate", {
+      method: "POST",
+      body: "x",
+      headers: { "content-length": String(MAX_BODY_BYTES + 1) },
+    });
+    expect(await readLimited(declared)).toBeNull();
+    const streamed = new Request("http://site/api/revalidate", {
+      method: "POST",
+      body: "x".repeat(MAX_BODY_BYTES + 10),
+    });
+    expect(await readLimited(streamed)).toBeNull();
   });
 });

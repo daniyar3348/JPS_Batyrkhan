@@ -18,13 +18,15 @@ from app.modules.journals.service import JournalService
 
 @dataclass(frozen=True)
 class Principal:
-    """The signed-in user together with their roles in the current journal."""
+    """The signed-in user together with the roles they can use in the current journal."""
 
     user: User
     session: AuthSession
     journal: Journal
     roles: frozenset[Role]
     capabilities: frozenset[Capability]
+    # Held, but withheld until the user turns on two-factor sign-in.
+    roles_awaiting_two_factor: frozenset[Role] = frozenset()
 
     def can(self, capability: Capability) -> bool:
         return capability in self.capabilities
@@ -40,18 +42,30 @@ async def get_current_journal(service: JournalService = Depends(get_journal_serv
     return await service.get_current()
 
 
+def usable_roles(
+    user: User, roles: frozenset[Role], settings: Settings
+) -> tuple[frozenset[Role], frozenset[Role]]:
+    """The roles the user can act in now, and those that wait for two-factor sign-in to be turned on."""
+    if user.totp_enabled_at is not None:
+        return roles, frozenset()
+    waiting = frozenset(r for r in roles if r in settings.two_factor_required_roles)
+    return roles - waiting, waiting
+
+
 async def get_principal(
     auth: CurrentAuth = Depends(get_current_auth),
     journal: Journal = Depends(get_current_journal),
     service: JournalService = Depends(get_journal_service),
+    settings: Settings = Depends(get_settings),
 ) -> Principal:
-    roles = await service.roles_of(journal.id, auth.user.id)
+    roles, waiting = usable_roles(auth.user, await service.roles_of(journal.id, auth.user.id), settings)
     return Principal(
         user=auth.user,
         session=auth.session,
         journal=journal,
         roles=roles,
         capabilities=capabilities_for(roles),
+        roles_awaiting_two_factor=waiting,
     )
 
 

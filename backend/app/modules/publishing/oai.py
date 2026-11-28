@@ -28,6 +28,7 @@ from app.modules.journals.models import Journal, Section
 from app.modules.journals.publishing_settings import PublishingSettings, publishing_settings
 from app.modules.publishing.crossref import full_text_url
 from app.modules.publishing.models import PublishedArticle
+from app.modules.publishing.xmltext import xml_safe
 
 oai_router = APIRouter(tags=["oai"])
 
@@ -75,9 +76,11 @@ class Repository:
 
 def _el(parent: ET.Element, tag: str, text: str | None = None, ns: str = OAI, **attrs: str) -> ET.Element:
     # The protocol's own elements are written in the default namespace, declared on the root.
-    element = ET.SubElement(parent, tag if ns == OAI else f"{{{ns}}}{tag}", attrs)
+    element = ET.SubElement(
+        parent, tag if ns == OAI else f"{{{ns}}}{tag}", {k: xml_safe(v) for k, v in attrs.items()}
+    )
     if text is not None:
-        element.text = text
+        element.text = xml_safe(text)
     return element
 
 
@@ -313,7 +316,7 @@ async def _respond(
                 f"{', '.join(sorted(unknown)) or '-'}.",
             )
         for name, value in args.items():
-            request.set(name, value)
+            request.set(name, xml_safe(value))
         if verb == "Identify":
             await _identify(db, repo, root)
         elif verb == "ListMetadataFormats":
