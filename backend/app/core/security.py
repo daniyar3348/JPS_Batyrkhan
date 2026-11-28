@@ -7,7 +7,10 @@ import base64
 import hashlib
 import hmac
 import secrets
+import threading
+from collections.abc import Callable
 from functools import cache
+from typing import Any
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
@@ -36,13 +39,23 @@ def verify_password(password_hash: str | None, password: str) -> bool:
         return False
 
 
+# Each Argon2 computation takes 64 MiB and about a tenth of a second of CPU. A burst of sign-ins (or an
+# attack on the sign-in form) waits here instead of exhausting the memory limit of the API container.
+_HASHING_SLOTS = threading.BoundedSemaphore(2)
+
+
+def _limited[T](work: Callable[..., T], *args: Any) -> T:
+    with _HASHING_SLOTS:
+        return work(*args)
+
+
 async def hash_password_async(password: str) -> str:
-    """Argon2 takes tens of milliseconds of CPU on purpose: off the event loop, so other requests go on."""
-    return await asyncio.to_thread(hash_password, password)
+    """Argon2 takes CPU on purpose: off the event loop, so other requests go on."""
+    return await asyncio.to_thread(_limited, hash_password, password)
 
 
 async def verify_password_async(password_hash: str | None, password: str) -> bool:
-    return await asyncio.to_thread(verify_password, password_hash, password)
+    return await asyncio.to_thread(_limited, verify_password, password_hash, password)
 
 
 def password_needs_rehash(password_hash: str) -> bool:

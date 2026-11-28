@@ -8,7 +8,9 @@
 #   ./ops.sh backup-info             backups and the WAL archive that can be restored
 #   ./ops.sh restore-drill           restore the latest state into a throwaway database and check it
 #   ./ops.sh restore "2026-12-01 10:30:00+05"   put the database back to that moment (stops the platform)
+#   ./ops.sh restore latest          the newest state there is (a new server after the old one was lost)
 #   ./ops.sh bootstrap               first start: the journal and its administrator
+#   ./ops.sh reset-two-factor --email someone@example.org   (or --all) when nobody can sign in with a code
 #   ./ops.sh psql                    a database shell
 set -eu
 cd "$(dirname "$0")"
@@ -79,7 +81,12 @@ case "${1:-}" in
     fi
     ;;
   restore)
-    target="${2:?Give the moment to go back to, e.g. \"2026-12-01 10:30:00+05\"}"
+    target="${2:?Give the moment to go back to, e.g. \"2026-12-01 10:30:00+05\", or latest}"
+    if [ "$target" = "latest" ]; then
+      recovery="--type=default"
+    else
+      recovery="--type=time --target='$target' --target-action=promote"
+    fi
     printf 'This replaces the database with its state at %s. Everything after it is lost. Type RESTORE: ' "$target"
     read -r answer
     [ "$answer" = "RESTORE" ] || { echo "Cancelled."; exit 1; }
@@ -88,7 +95,8 @@ case "${1:-}" in
       set -e
       pgbackrest-config.sh
       chown postgres:postgres /etc/pgbackrest/pgbackrest.conf
-      su-exec postgres pgbackrest --stanza=jps --delta --type=time --target='$target' --target-action=promote restore
+      mkdir -p \"\$PGDATA\" && chown postgres:postgres \"\$PGDATA\" && chmod 700 \"\$PGDATA\"
+      su-exec postgres pgbackrest --stanza=jps --delta $recovery restore
     "
     compose up -d
     echo "Restored. Take a full backup now:  ./ops.sh backup full"
@@ -97,11 +105,15 @@ case "${1:-}" in
     shift
     compose run --rm api python -m app.cli bootstrap "$@"
     ;;
+  reset-two-factor)
+    shift
+    compose run --rm api python -m app.cli reset-two-factor "$@"
+    ;;
   psql)
     compose exec db psql -U jps -d jps
     ;;
   *)
-    sed -n '2,13p' "$0"
+    sed -n '2,15p' "$0"
     exit 2
     ;;
 esac

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import typing
 from datetime import timedelta
 from typing import Any
@@ -249,3 +250,28 @@ async def test_an_old_ticket_expires(app: FastAPI, make_user: UserFactory, signe
             "/api/v1/auth/login/two-factor", json={"ticket": ticket, "code": code_now(secret, offset=1)}
         )
         assert problem(late)["code"] == "invalid_token"
+
+
+async def test_the_server_command_turns_it_off_when_nobody_can_sign_in(
+    app: FastAPI,
+    make_user: UserFactory,
+    signed_in: ClientFactory,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    """The only administrator lost their phone, or JPS_SECRET_KEY changed and no key opens any more."""
+    from app import cli
+
+    await make_user("boss@example.org", [Role.ADMIN])
+    await turn_on(await signed_in("boss@example.org"))
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    await cli.reset_two_factor(argparse.Namespace(email=None, all=True))
+    assert "boss@example.org: two-factor sign-in turned off" in capsys.readouterr().out
+    async with browser(app) as http:
+        again = await http.post(
+            "/api/v1/auth/login", json={"email": "boss@example.org", "password": PASSWORD}
+        )
+        assert again.status_code == 200 and "csrf_token" in again.json()
+    with pytest.raises(SystemExit):
+        await cli.reset_two_factor(argparse.Namespace(email="nobody@example.org", all=False))

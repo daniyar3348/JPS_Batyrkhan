@@ -45,22 +45,29 @@ export function setup() {
     if (!cursor) break;
   }
   if (!slugs.length) throw new Error("No published articles: run seed.py first");
-  return { slugs };
+  const issues = http
+    .get(`${BASE}/public/v1/issues?limit=100`)
+    .json()
+    .map((i) => i.id);
+  return { slugs, issues };
 }
 
 export function api(data) {
   const roll = Math.random();
   let url;
   if (roll < 0.6) url = `${BASE}/public/v1/articles/${pick(data.slugs)}`;
-  else if (roll < 0.75) url = `${BASE}/public/v1/issues/current`;
-  else if (roll < 0.9) url = `${BASE}/public/v1/search?q=${pick(["soil carbon", "irrigation", "drought", "pasture model"])}`;
+  else if (roll < 0.7) url = `${BASE}/public/v1/issues/current`;
+  else if (roll < 0.75) url = `${BASE}/public/v1/issues/${pick(data.issues)}`;
+  else if (roll < 0.9)
+    url = `${BASE}/public/v1/search?q=${encodeURIComponent(pick(["soil carbon", "irrigation", "drought", "pasture model"]))}`;
   else url = `${BASE}/public/v1/articles?limit=20`;
   const response = http.get(url, { headers: readerHeaders(), tags: { kind: "api" } });
   check(response, { "api 200": (r) => r.status === 200 });
 }
 
 export function site(data) {
-  const url = Math.random() < 0.7 ? `${SITE}/articles/${pick(data.slugs)}` : pick([`${SITE}/`, `${SITE}/issues`]);
+  const url =
+    Math.random() < 0.7 ? `${SITE}/articles/${pick(data.slugs)}` : pick([`${SITE}/`, `${SITE}/issues`]);
   const response = http.get(url, { headers: readerHeaders(), tags: { kind: "site" } });
   check(response, { "site 200": (r) => r.status === 200 });
 }

@@ -2,6 +2,7 @@
 
 python -m app.cli bootstrap --journal-name "..." --admin-email ... [--admin-given-name ...]
 python -m app.cli seed-demo
+python -m app.cli reset-two-factor --email ...
 python -m app.cli openapi --output openapi.json
 """
 
@@ -15,12 +16,14 @@ import os
 import sys
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, tasks  # noqa: F401 - the whole schema, and the tasks services enqueue
 from app.core.config import Settings, get_settings
 from app.core.db import create_engine, create_session_factory
 from app.core.security import configure_password_hashing
+from app.modules.audit.service import AuditService
 from app.modules.content.defaults import add_starter_pages
 from app.modules.content.schemas import AnnouncementIn
 from app.modules.content.service import ContentService
@@ -91,6 +94,46 @@ async def bootstrap(args: argparse.Namespace) -> None:
                 roles = await journals.roles_of(journal.id, admin.id)
                 await journals.set_roles(journal, admin, roles | {Role.ADMIN}, actor=None)
                 print(f"Administrator {admin.email}: has the admin role")
+            await db.commit()
+    finally:
+        await engine.dispose()
+
+
+async def reset_two_factor(args: argparse.Namespace) -> None:
+    """From the server: for an administrator who lost their phone and recovery codes, or for everyone
+    after JPS_SECRET_KEY changed (the authenticator keys are encrypted with it and no longer open)."""
+    settings = get_settings()
+    engine = create_engine(settings.database_url, pool_size=1)
+    try:
+        async with create_session_factory(engine)() as db:
+            identity = IdentityService(db, settings)
+            journal = await JournalService(db, settings).get_current()
+            if args.all:
+                users = list((await db.scalars(select(User).where(User.totp_enabled_at.is_not(None)))).all())
+            else:
+                user = await identity.get_by_email(args.email)
+                if user is None:
+                    sys.exit(f"No account with the address {args.email}.")
+                users = [user]
+            for user in users:
+                await identity.reset_two_factor(user)
+                await identity.revoke_user_sessions(user.id)
+                await identity.notify_two_factor_change(
+                    user, journal_name=journal.name, on=False, by="The server's administrator"
+                )
+                await AuditService(db).record(
+                    "user.two_factor_reset",
+                    "user",
+                    user.id,
+                    actor_id=None,
+                    journal_id=journal.id,
+                    data={"from": "command line"},
+                )
+                print(
+                    f"{user.email}: two-factor sign-in turned off; they sign in with the password and set it up again"
+                )
+            if not users:
+                print("Nobody has two-factor sign-in on.")
             await db.commit()
     finally:
         await engine.dispose()
@@ -238,6 +281,12 @@ def main() -> None:
         help="Address of the journal's public site (article links, Crossref and OAI-PMH use it)",
     )
     demo.set_defaults(handler=lambda a: asyncio.run(seed_demo(a)))
+
+    reset = commands.add_parser("reset-two-factor", help="Turn off two-factor sign-in for an account")
+    who = reset.add_mutually_exclusive_group(required=True)
+    who.add_argument("--email")
+    who.add_argument("--all", action="store_true", help="Everyone (after JPS_SECRET_KEY changed)")
+    reset.set_defaults(handler=lambda a: asyncio.run(reset_two_factor(a)))
 
     spec = commands.add_parser("openapi", help="Write the OpenAPI schema to a file")
     spec.add_argument("--output", default="-")

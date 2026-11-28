@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, true
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, text, true
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -57,6 +57,14 @@ class Submission(TimestampMixin, Base):
     __tablename__ = "submissions"
     __table_args__ = (
         Index("ix_submissions_queue", "journal_id", "status", "stage", "submitted_at"),
+        # The editorial queue, newest first (read backwards), page by page.
+        Index(
+            "ix_submissions_inbox",
+            "journal_id",
+            "submitted_at",
+            "id",
+            postgresql_where=text("submitted_at IS NOT NULL"),
+        ),
         Index("ix_submissions_submitter", "submitter_id", "created_at"),
     )
 
@@ -150,7 +158,8 @@ class Contributor(Base):
     position: Mapped[int] = mapped_column(Integer)
     given_name: Mapped[str] = mapped_column(String(100))
     family_name: Mapped[str] = mapped_column(String(100), default="", server_default="")
-    email: Mapped[str] = mapped_column(String(320))
+    # Indexed: co-authors are matched to accounts, and kept out of their own manuscripts' queues, by address.
+    email: Mapped[str] = mapped_column(String(320), index=True)
     affiliation: Mapped[str] = mapped_column(String(300), default="", server_default="")
     country: Mapped[str | None] = mapped_column(String(2))
     orcid: Mapped[str | None] = mapped_column(String(19))

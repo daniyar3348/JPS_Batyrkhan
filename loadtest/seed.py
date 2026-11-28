@@ -12,17 +12,22 @@ from __future__ import annotations
 import argparse
 import asyncio
 import random
+import sys
 from datetime import timedelta
+from pathlib import Path
 
 from sqlalchemy import func, select, text
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app import models  # noqa: F401 - the whole schema
 from app.core.config import get_settings
 from app.core.db import create_engine, create_session_factory, utcnow
 from app.modules.journals.models import Journal, Section
-from app.modules.publishing.models import PublishedArticle
+from app.modules.publishing.models import Issue, IssueStatus, PublishedArticle
 from app.modules.submissions.models import Contributor, Publication, Submission
 
+ISSUE_SIZE = 20
 STAGES = [("submission", "queued"), ("review", "queued"), ("copyediting", "queued"), ("production", "queued")]
 WORDS = (
     "soil carbon grazing steppe irrigation wheat water drought climate nitrogen yield erosion pasture "
@@ -97,6 +102,21 @@ async def main(manuscripts: int, published: int) -> None:
                     .limit(published)
                 )
             ).all()
+            # Back issues of a realistic size, so tables of contents are as long as a real journal's.
+            issues = []
+            for k in range((len(targets) + ISSUE_SIZE - 1) // ISSUE_SIZE):
+                issue = Issue(
+                    journal_id=journal.id,
+                    volume=900 + k // 2,
+                    number=str(k % 2 + 1),
+                    year=now.year - 1 - k // 2,
+                    title="",
+                    status=IssueStatus.PUBLISHED,
+                    published_at=now - timedelta(days=180 * (k + 1)),
+                )
+                db.add(issue)
+                issues.append(issue)
+            await db.flush()
             for n, submission in enumerate(targets):
                 data = dict(model.data)
                 data["slug"] = f"load-{submission.id}"
@@ -108,7 +128,7 @@ async def main(manuscripts: int, published: int) -> None:
                         journal_id=journal.id,
                         submission_id=submission.id,
                         publication_id=submission.publication.id,
-                        issue_id=model.issue_id,
+                        issue_id=issues[n // ISSUE_SIZE].id,
                         section_id=submission.section_id,
                         slug=data["slug"],
                         doi=None,
