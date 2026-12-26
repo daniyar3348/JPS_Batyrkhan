@@ -1,0 +1,68 @@
+# The journal's OJS on one machine: OJS itself, its database and, for local work, a mail catcher.
+# Settings come from .env (see .env.example). Start everything with ./ojs up, then ./ojs install.
+name: jps
+
+services:
+  db:
+    image: mariadb:11.8.10
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_NAME:-ojs}
+      MARIADB_USER: ${DB_USER:-ojs}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  ojs:
+    build:
+      context: docker
+      args:
+        OJS_VERSION: ${OJS_VERSION:-3_5_0-7}
+    image: jps-ojs:${OJS_VERSION:-3_5_0-7}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    environment:
+      OJS_BASE_URL: ${OJS_BASE_URL:?set OJS_BASE_URL in .env}
+      OJS_ALLOWED_HOSTS: ${OJS_ALLOWED_HOSTS:-}
+      OJS_TIME_ZONE: ${OJS_TIME_ZONE:-Asia/Almaty}
+      OJS_FORCE_SSL: ${OJS_FORCE_SSL:-Off}
+      OJS_TRUST_X_FORWARDED_FOR: ${OJS_TRUST_X_FORWARDED_FOR:-Off}
+      OJS_API_KEY_SECRET: ${OJS_API_KEY_SECRET:-}
+      OJS_DB_HOST: db
+      OJS_DB_NAME: ${DB_NAME:-ojs}
+      OJS_DB_USER: ${DB_USER:-ojs}
+      OJS_DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      OJS_MAIL_DRIVER: ${OJS_MAIL_DRIVER:-smtp}
+      OJS_SMTP_SERVER: ${OJS_SMTP_SERVER:-mailpit}
+      OJS_SMTP_PORT: ${OJS_SMTP_PORT:-1025}
+      OJS_SMTP_AUTH: ${OJS_SMTP_AUTH:-}
+      OJS_SMTP_USERNAME: ${OJS_SMTP_USERNAME:-}
+      OJS_SMTP_PASSWORD: ${OJS_SMTP_PASSWORD:-}
+      OJS_MAIL_FROM: ${OJS_MAIL_FROM:-}
+    volumes:
+      - ojs-config:/var/www/config
+      - ojs-files:/var/www/files
+      - ojs-public:/var/www/html/public
+
+  # Catches every e-mail OJS sends; read them at http://localhost:8025. Local work only.
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_PORT:-8025}:8025"
+
+volumes:
+  db-data:
+  ojs-config:
+  ojs-files:
+  ojs-public:

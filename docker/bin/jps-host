@@ -1,0 +1,9 @@
+#!/bin/sh
+# Prints the host of OJS_BASE_URL with its port, if it has one ("localhost:8080"); with --name, only the
+# name ("localhost").
+# shellcheck disable=SC2016 # the single-quoted text is PHP code
+exec php -r '
+    $u = parse_url(getenv("OJS_BASE_URL") ?: "");
+    if (empty($u["host"])) { fwrite(STDERR, "OJS_BASE_URL is not a full address.\n"); exit(1); }
+    echo $u["host"], ($argv[1] !== "--name" && isset($u["port"])) ? ":" . $u["port"] : "", "\n";
+' -- "${1:-}"

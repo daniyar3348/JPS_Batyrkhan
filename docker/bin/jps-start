@@ -1,0 +1,20 @@
+#!/bin/sh
+# Container start: make sure config.inc.php exists on its volume, apply the settings from the environment,
+# then start Apache the way PKP's image does.
+set -eu
+
+conf=/var/www/config/config.inc.php
+
+if [ ! -f "$conf" ]; then
+    cp /var/www/html/config.TEMPLATE.inc.php "$conf"
+    echo "[jps] Created $conf from the OJS template."
+fi
+
+php /usr/local/bin/jps-config.php "$conf"
+
+# PKP's own preparation: Apache server name, a self-signed certificate, restful URLs.
+SERVERNAME=$(jps-host --name)
+export SERVERNAME
+/usr/local/bin/pkp-pre-start
+
+exec /usr/local/bin/apache2-foreground

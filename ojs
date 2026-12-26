@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Everyday commands for the journal's OJS. Run ./ojs help for the list.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+usage() {
+    cat <<'EOF'
+Usage: ./ojs <command>
+
+  up          build the image and start OJS, the database and Mailpit
+  install     install OJS and create the journal (safe to run again)
+  status      show the containers and their health
+  logs [svc]  follow the logs (all services, or ojs, db, mailpit)
+  shell       open a shell in the OJS container
+  down        stop everything; the data stays
+  reset       stop everything and DELETE all data: database, files, settings
+EOF
+}
+
+# Reads .env without running it as shell code: values may contain spaces and brackets.
+load_env() {
+    if [ ! -f .env ]; then
+        echo "No .env file. Copy .env.example to .env and fill it in." >&2
+        exit 1
+    fi
+    local line key value
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in '' | '#'*) continue ;; esac
+        key=${line%%=*}
+        value=${line#*=}
+        if [[ $value =~ ^\"(.*)\"$ || $value =~ ^\'(.*)\'$ ]]; then
+            value=${BASH_REMATCH[1]}
+        fi
+        export "$key=$value"
+    done <.env
+}
+
+wait_healthy() {
+    local service=$1 id state
+    id=$(docker compose ps -q "$service")
+    for _ in $(seq 1 90); do
+        state=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id")
+        if [ "$state" = healthy ]; then
+            return 0
+        fi
+        sleep 2
+    done
+    echo "$service did not become healthy; see ./ojs logs $service" >&2
+    exit 1
+}
+
+command=${1:-help}
+case "$command" in
+up)
+    load_env
+    docker compose up -d --build
+    wait_healthy ojs
+    echo "OJS is running at $OJS_BASE_URL"
+    ;;
+install)
+    load_env
+    wait_healthy ojs
+    docker compose exec -T \
+        -e OJS_ADMIN_USERNAME -e OJS_ADMIN_PASSWORD -e OJS_ADMIN_EMAIL \
+        -e JOURNAL_PATH -e JOURNAL_NAME -e JOURNAL_ACRONYM \
+        -e JOURNAL_CONTACT_NAME -e JOURNAL_CONTACT_EMAIL -e JOURNAL_COUNTRY \
+        ojs jps-install
+    ;;
+status)
+    docker compose ps
+    ;;
+logs)
+    docker compose logs -f --tail 100 "${@:2}"
+    ;;
+shell)
+    docker compose exec ojs bash
+    ;;
+down)
+    docker compose down
+    ;;
+reset)
+    if [ "${2:-}" != --yes ]; then
+        read -r -p "This deletes the database, all uploaded files and the settings. Type 'delete' to go on: " answer
+        [ "$answer" = delete ] || { echo "Nothing deleted."; exit 1; }
+    fi
+    docker compose down --volumes
+    ;;
+help | -h | --help)
+    usage
+    ;;
+*)
+    usage >&2
+    exit 1
+    ;;
+esac

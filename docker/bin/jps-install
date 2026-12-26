@@ -1,0 +1,185 @@
+#!/bin/bash
+# shellcheck disable=SC2016 # single-quoted text passed to php -r is PHP code
+# Installs OJS through its own installer, then creates the journal through the OJS API, the same way a
+# browser would. Run it again at any time: whatever is already done is skipped.
+#
+# Needs, besides the container's settings: OJS_ADMIN_USERNAME, OJS_ADMIN_PASSWORD, OJS_ADMIN_EMAIL,
+# JOURNAL_PATH, JOURNAL_NAME, JOURNAL_ACRONYM, JOURNAL_CONTACT_NAME, JOURNAL_CONTACT_EMAIL.
+set -euo pipefail
+
+conf=/var/www/config/config.inc.php
+for name in OJS_BASE_URL OJS_ADMIN_USERNAME OJS_ADMIN_PASSWORD OJS_ADMIN_EMAIL \
+    JOURNAL_PATH JOURNAL_NAME JOURNAL_ACRONYM JOURNAL_CONTACT_NAME JOURNAL_CONTACT_EMAIL; do
+    if [ -z "${!name:-}" ]; then
+        echo "[jps-install] $name is not set." >&2
+        exit 1
+    fi
+done
+
+# Requests go to Apache inside this container, addressed to the public host name so that OJS's
+# allowed_hosts check passes. Page addresses are not hard-coded: OJS 3.5 adds the language to them
+# (/index/en/...) only while the site has more than one, so the script follows OJS's own redirects and
+# form addresses, and requests their paths here.
+host=$(jps-host)
+workdir=$(mktemp -d)
+trap 'rm -rf "$workdir"' EXIT
+jar=$workdir/cookies
+page=$workdir/page
+
+http() {
+    curl -sS --max-time 600 -H "Host: $host" -b "$jar" -c "$jar" "$@"
+}
+
+say() {
+    echo "[jps-install] $*"
+}
+
+fail() {
+    say "$*" >&2
+    exit 1
+}
+
+# Visible text of an HTML page, for error messages.
+page_text() {
+    sed -e 's/<[^>]*>/ /g' -e 's/&[a-z]*;/ /g' "$page" | tr -s ' \t' ' ' | grep -v '^ *$' | head -n 40 || true
+}
+
+# Path and query of an address, so that OJS's absolute links can be requested at 127.0.0.1.
+path_of() {
+    php -r '$u = parse_url($argv[1]); echo ($u["path"] ?? "/") . (isset($u["query"]) ? "?" . $u["query"] : "");' "$1"
+}
+
+# GETs a page into $page, following OJS's redirects inside this container.
+fetch() {
+    local path=$1 result
+    for _ in 1 2 3 4 5; do
+        result=$(http -o "$page" -w '%{http_code} %{redirect_url}' "http://127.0.0.1$path")
+        case ${result%% *} in
+        30?) path=$(path_of "${result#* }") ;;
+        2??) return 0 ;;
+        *) fail "HTTP ${result%% *} at $path" ;;
+        esac
+    done
+    fail "Too many redirects at $path"
+}
+
+# Path of the action of the form with the given id on $page.
+form_action() {
+    local action
+    action=$(php -r '
+        $html = file_get_contents($argv[1]);
+        $form = "/<form[^>]*\\bid=\"" . preg_quote($argv[2], "/") . "\"[^>]*>/";
+        if (preg_match($form, $html, $m) && preg_match("/\\baction=\"([^\"]*)\"/", $m[0], $a)) {
+            echo html_entity_decode($a[1]);
+        }' "$page" "$1")
+    [ -n "$action" ] || { page_text >&2; fail "No form \"$1\" on the page."; }
+    path_of "$action"
+}
+
+# Value of the hidden CSRF field on $page.
+form_token() {
+    php -r 'if (preg_match("/name=\"csrfToken\" value=\"([^\"]*)\"/", file_get_contents($argv[1]), $m)) echo $m[1];' "$page"
+}
+
+installed() {
+    grep -qE '^\s*installed\s*=\s*On' "$conf"
+}
+
+for _ in $(seq 1 60); do
+    curl -s -o /dev/null http://127.0.0.1/ && break
+    sleep 2
+done
+
+# --- 1. OJS itself ----------------------------------------------------------------------------------
+if installed; then
+    say "OJS is already installed."
+else
+    say "Installing OJS (this creates the database tables and takes a minute)..."
+    fetch /index.php/index/install
+    action=$(form_action installForm)
+    status=$(http -o "$page" -w '%{http_code}' "http://127.0.0.1$action" \
+        --data-urlencode "installing=0" \
+        --data-urlencode "locale=en" \
+        --data-urlencode "timeZone=${OJS_TIME_ZONE:-UTC}" \
+        --data-urlencode "filesDir=/var/www/files" \
+        --data-urlencode "adminUsername=$OJS_ADMIN_USERNAME" \
+        --data-urlencode "adminPassword=$OJS_ADMIN_PASSWORD" \
+        --data-urlencode "adminPassword2=$OJS_ADMIN_PASSWORD" \
+        --data-urlencode "adminEmail=$OJS_ADMIN_EMAIL" \
+        --data-urlencode "databaseDriver=mysqli" \
+        --data-urlencode "databaseHost=$OJS_DB_HOST" \
+        --data-urlencode "databaseUsername=$OJS_DB_USER" \
+        --data-urlencode "databasePassword=$OJS_DB_PASSWORD" \
+        --data-urlencode "databaseName=$OJS_DB_NAME" \
+        --data-urlencode "oaiRepositoryId=$(jps-host --name)" \
+        --data-urlencode "enableBeacon=0")
+    if ! installed; then
+        say "The installer did not finish (HTTP $status). What it said:" >&2
+        page_text >&2
+        exit 1
+    fi
+    # The installer wrote its own base URL and host list; put ours back.
+    php /usr/local/bin/jps-config.php "$conf"
+    say "OJS installed."
+fi
+
+# --- 2. The journal ---------------------------------------------------------------------------------
+# Its public page tells whether it exists, without signing in: the administrator may have changed the
+# password since the first install.
+status=$(http -o /dev/null -w '%{http_code}' "http://127.0.0.1/index.php/$JOURNAL_PATH")
+if [ "$status" = 200 ]; then
+    say "The journal \"$JOURNAL_PATH\" already exists."
+elif [ "$status" != 404 ]; then
+    fail "Unexpected HTTP $status at /$JOURNAL_PATH."
+else
+    say "Creating the journal \"$JOURNAL_NAME\"..."
+
+    # Sign in as the administrator, as in a browser.
+    fetch /index.php/index/login
+    action=$(form_action login)
+    status=$(http -o "$page" -w '%{http_code}' "http://127.0.0.1$action" \
+        --data-urlencode "csrfToken=$(form_token)" \
+        --data-urlencode "username=$OJS_ADMIN_USERNAME" \
+        --data-urlencode "password=$OJS_ADMIN_PASSWORD" \
+        --data-urlencode "remember=0")
+    if [ "$status" != 302 ]; then
+        page_text >&2
+        fail "Could not sign in as $OJS_ADMIN_USERNAME (HTTP $status)."
+    fi
+
+    # The session's CSRF token, which the API wants in a header.
+    fetch /index.php/index/admin/contexts
+    token=$(php -r 'if (preg_match("/\"csrfToken\":\"([^\"]*)\"/", file_get_contents($argv[1]), $m)) echo $m[1];' "$page")
+    if [ -z "$token" ]; then
+        page_text >&2
+        fail "Signed in, but the administration page did not load."
+    fi
+
+    body=$(php -r 'echo json_encode([
+        "urlPath" => getenv("JOURNAL_PATH"),
+        "name" => ["en" => getenv("JOURNAL_NAME")],
+        "acronym" => ["en" => getenv("JOURNAL_ACRONYM")],
+        "contactName" => getenv("JOURNAL_CONTACT_NAME"),
+        "contactEmail" => getenv("JOURNAL_CONTACT_EMAIL"),
+        "primaryLocale" => "en",
+        "supportedLocales" => ["en"],
+        "country" => getenv("JOURNAL_COUNTRY") ?: "KZ",
+        "enabled" => true,
+    ], JSON_UNESCAPED_UNICODE);')
+    status=$(http -o "$page" -w '%{http_code}' -X POST \
+        -H "X-Csrf-Token: $token" -H "Accept: application/json" -H "Content-Type: application/json" \
+        --data "$body" http://127.0.0.1/index.php/index/api/v1/contexts)
+    if [ "$status" != 200 ]; then
+        say "OJS refused to create the journal (HTTP $status):" >&2
+        cat "$page" >&2
+        echo >&2
+        exit 1
+    fi
+    say "Journal created; $OJS_ADMIN_USERNAME is its journal manager."
+fi
+
+base=${OJS_BASE_URL%/}
+say "Done."
+say "  Journal:         $base/$JOURNAL_PATH"
+say "  Sign in:         $base/$JOURNAL_PATH/login  (user: $OJS_ADMIN_USERNAME)"
+say "  Site settings:   $base/index/admin"
