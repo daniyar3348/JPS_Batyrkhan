@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Only for ./ojs test-card, which pays on Halyk Bank's test page in a browser.",
+  "dependencies": {
+    "playwright": "1.63.0"
+  }
+}

@@ -49,7 +49,7 @@
     "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
     "enableOai": true,
 
-    "//fee": "Article processing charge, requested by the editor when a manuscript is accepted. It is collected only once a payment plugin is chosen (stage 4: card payments). TODO: amount and currency.",
+    "//fee": "Article processing charge, requested by the editor when a manuscript is accepted and paid by card (see \"payments\" below). TODO: amount. In US dollars the bank must enable USD on the journal's terminal; Halyk's test terminal takes only tenge (KZT).",
     "paymentsEnabled": true,
     "currency": "USD",
     "publicationFee": 100,
@@ -114,6 +114,17 @@
       "baseColour": "#1b3a5c",
       "//typography": "Headings in Noto Serif, text in Noto Sans. Both are served by OJS itself and cover Latin and Cyrillic.",
       "typography": "notoSerif_notoSans"
+    }
+  },
+
+  "//payments": "How authors pay the fee: by card on Halyk Bank's ePay payment page. testMode uses the bank's test service, where no money moves; switch it off once the contract is signed and the bank's Client ID and Terminal ID are filled in here. The client secret is not kept here: put it in .env as HALYK_EPAY_CLIENT_SECRET (or enter it in OJS under Settings > Distribution > Payments).",
+  "payments": {
+    "plugin": "halykEpay",
+    "settings": {
+      "testMode": true,
+      "clientId": "",
+      "terminalId": "",
+      "clientSecret": { "fromEnvironment": "HALYK_EPAY_CLIENT_SECRET" }
     }
   }
 }

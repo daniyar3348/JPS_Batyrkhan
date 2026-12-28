@@ -3,9 +3,9 @@
 
 /**
  * Applies journal/settings.json and the texts in journal/texts/ to the journal, through OJS's own services
- * and with OJS's own validation: the journal's settings, its sections and its theme. Settings missing
- * from the file are left as they are; sections missing from the file are reported, never deleted.
- * Running it again changes nothing.
+ * and with OJS's own validation: the journal's settings, its sections, its theme and its payment method.
+ * Settings missing from the file are left as they are; sections missing from the file are reported, never
+ * deleted. Running it again changes nothing.
  *
  * Usage: jps-configure [--dry-run]
  *   --dry-run  only show what would change
@@ -20,6 +20,7 @@ use APP\journal\Journal;
 use APP\section\Section;
 use APP\template\TemplateManager;
 use PKP\db\DAORegistry;
+use PKP\plugins\PaymethodPlugin;
 use PKP\plugins\PluginRegistry;
 use PKP\plugins\ThemePlugin;
 use PKP\services\interfaces\EntityWriteInterface;
@@ -50,6 +51,7 @@ $changes = array_merge(
     applyJournalSettings($journal, $journalSettings + $texts, $dryRun),
     applySections($journal, $settings['sections'] ?? [], $dryRun),
     applyTheme($journal, $settings['theme'] ?? [], $dryRun),
+    applyPayments($journal, $settings['payments'] ?? [], $dryRun),
 );
 
 if (!$changes) {
@@ -228,30 +230,15 @@ function applyTheme(Journal $journal, array $wanted, bool $dryRun): array
         return [];
     }
     $name = $wanted['plugin'] ?? fail('The "theme" block in settings.json has no "plugin".');
-    $versionFile = "/var/www/html/plugins/themes/{$name}/version.xml";
-    if (!preg_match('/^[a-z0-9]+$/i', $name) || !is_file($versionFile)) {
-        fail("There is no theme \"{$name}\" in OJS's plugins/themes.");
-    }
     $journalId = $journal->getId();
-    $changes = [];
-
-    // OJS uses a plugin only once it is in its list of installed versions and enabled for the journal.
-    // OJS's installer does this for plugins that are there at installation; ours may come later.
-    $version = VersionCheck::parseVersionXML($versionFile)['version'];
-    $versionDao = DAORegistry::getDAO('VersionDAO'); /** @var VersionDAO $versionDao */
-    $installed = $versionDao->getCurrentVersion('plugins.themes', $name);
-    if (!$installed || $installed->compare($version) < 0) {
-        $changes[] = "theme {$name}: install version " . $version->getVersionString(false);
-        if (!$dryRun) {
-            $versionDao->insertVersion($version, true);
-        }
-    }
+    $changes = installPlugin('themes', $name, $dryRun);
     $theme = PluginRegistry::loadPlugin('themes', $name, $journalId);
     if (!$theme instanceof ThemePlugin) {
         fail("OJS cannot load the theme \"{$name}\"; see the OJS log (./ojs logs ojs).");
     }
     // The same check OJS makes when it loads themes, straight from the database (getEnabled() may answer
     // from a cache).
+    $versionDao = DAORegistry::getDAO('VersionDAO'); /** @var VersionDAO $versionDao */
     if (!isset($versionDao->getCurrentProducts($journalId)['plugins.themes'][$name])) {
         $changes[] = "theme {$name}: enable";
         if (!$dryRun) {
@@ -261,20 +248,7 @@ function applyTheme(Journal $journal, array $wanted, bool $dryRun): array
     if ($journal->getData('themePluginPath') !== $name) {
         $changes[] = "journal theme: {$name}";
         if (!$dryRun) {
-            $contextService = app()->get('context');
-            // edit() saves every setting of the object it is given, so it must not be a copy from before
-            // applyJournalSettings().
-            $journal = $contextService->get($journalId);
-            $errors = $contextService->validate(
-                EntityWriteInterface::VALIDATE_ACTION_EDIT,
-                ['themePluginPath' => $name],
-                $journal->getSupportedFormLocales(),
-                $journal->getPrimaryLocale()
-            );
-            if ($errors) {
-                fail("OJS does not accept the theme:\n" . json_encode($errors, JSON_PRETTY_PRINT));
-            }
-            $contextService->edit($journal, ['themePluginPath' => $name], \APP\core\Application::get()->getRequest());
+            editJournal($journal->getId(), ['themePluginPath' => $name]);
         }
     }
 
@@ -312,4 +286,104 @@ function applyTheme(Journal $journal, array $wanted, bool $dryRun): array
         $templateMgr->clearCssCache();
     }
     return $changes;
+}
+
+/**
+ * The payment method: our card payment plugin, chosen for the journal, with its settings. A setting given
+ * as {"fromEnvironment": "NAME"} is read from that variable in .env, so secrets stay out of this repository;
+ * when the variable is empty the setting is left as it is (it may have been entered in OJS).
+ *
+ * @return string[] what changed
+ */
+function applyPayments(Journal $journal, array $wanted, bool $dryRun): array
+{
+    if (!$wanted) {
+        return [];
+    }
+    $name = $wanted['plugin'] ?? fail('The "payments" block in settings.json has no "plugin".');
+    $journalId = $journal->getId();
+    $changes = installPlugin('paymethod', $name, $dryRun);
+    $plugin = PluginRegistry::loadPlugin('paymethod', $name, $journalId);
+    if (!$plugin instanceof PaymethodPlugin) {
+        fail("OJS cannot load the payment plugin \"{$name}\"; see the OJS log (./ojs logs ojs).");
+    }
+    $known = defined($plugin::class . '::SETTINGS') ? $plugin::SETTINGS : [];
+
+    foreach ($wanted['settings'] ?? [] as $setting => $value) {
+        if (!in_array($setting, $known, true)) {
+            fail("The payment plugin has no setting \"{$setting}\". It has: " . implode(', ', $known) . '.');
+        }
+        $source = '';
+        if (is_array($value)) {
+            $variable = $value['fromEnvironment'] ?? fail("The payment setting {$setting} must be a value or {\"fromEnvironment\": \"NAME\"}.");
+            $value = getenv($variable) ?: null;
+            if ($value === null) {
+                continue;
+            }
+            $source = " (from {$variable})";
+        }
+        if ($value !== null && !is_bool($value) && !is_string($value)) {
+            fail("The payment setting {$setting} must be text, true or false.");
+        }
+        $current = $plugin->getSetting($journalId, $setting);
+        $same = is_bool($value) ? (bool) $current === $value : (string) $current === (string) $value;
+        if (!$same) {
+            $changes[] = "payment setting {$setting}{$source}";
+            if (!$dryRun) {
+                $plugin->updateSetting($journalId, $setting, is_bool($value) ? $value : (string) $value, is_bool($value) ? 'bool' : 'string');
+            }
+        }
+    }
+
+    if ($journal->getData('paymentPluginName') !== $plugin->getName()) {
+        $changes[] = "journal payment method: {$plugin->getName()}";
+        if (!$dryRun) {
+            editJournal($journalId, ['paymentPluginName' => $plugin->getName()]);
+        }
+    }
+    if (!$dryRun && !$plugin->isConfigured(app()->get('context')->get($journalId))) {
+        say("Warning: the payment plugin {$name} is not fully set up yet, so the publication fee cannot be requested.");
+    }
+    return $changes;
+}
+
+/**
+ * OJS uses a plugin only once it is in its list of installed versions. OJS's installer adds the plugins that
+ * are there at installation; ours may come later, or in a newer version.
+ *
+ * @return string[] what changed
+ */
+function installPlugin(string $category, string $name, bool $dryRun): array
+{
+    $versionFile = "/var/www/html/plugins/{$category}/{$name}/version.xml";
+    if (!preg_match('/^[a-z0-9]+$/i', $name) || !is_file($versionFile)) {
+        fail("There is no plugin \"{$name}\" in OJS's plugins/{$category}.");
+    }
+    $version = VersionCheck::parseVersionXML($versionFile)['version'];
+    $versionDao = DAORegistry::getDAO('VersionDAO'); /** @var VersionDAO $versionDao */
+    $installed = $versionDao->getCurrentVersion("plugins.{$category}", $name);
+    if ($installed && $installed->compare($version) >= 0) {
+        return [];
+    }
+    if (!$dryRun) {
+        $versionDao->insertVersion($version, true);
+    }
+    return ["plugin {$name}: install version " . $version->getVersionString(false)];
+}
+
+/** Saves journal settings. edit() saves every setting of the object it is given, so it gets a fresh copy. */
+function editJournal(int $journalId, array $params): void
+{
+    $contextService = app()->get('context');
+    $journal = $contextService->get($journalId);
+    $errors = $contextService->validate(
+        EntityWriteInterface::VALIDATE_ACTION_EDIT,
+        $params,
+        $journal->getSupportedFormLocales(),
+        $journal->getPrimaryLocale()
+    );
+    if ($errors) {
+        fail("OJS does not accept these journal settings:\n" . json_encode($errors, JSON_PRETTY_PRINT));
+    }
+    $contextService->edit($journal, $params, \APP\core\Application::get()->getRequest());
 }

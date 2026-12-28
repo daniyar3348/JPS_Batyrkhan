@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE version SYSTEM "../../../lib/pkp/dtd/pluginVersion.dtd">
+<!-- Card payments through Halyk Bank's ePay. Raise the release when the plugin changes in a way OJS must register. -->
+<version>
+	<application>halykEpay</application>
+	<type>plugins.paymethod</type>
+	<release>1.0.0.0</release>
+	<date>2026-12-28</date>
+	<class>HalykEpayPlugin</class>
+</version>

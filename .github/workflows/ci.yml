@@ -23,9 +23,13 @@ jobs:
       - name: PHP syntax
         run: |
           for file in docker/bin/jps-config.php docker/bin/jps-configure docker/bin/jps-demo-users \
-            docker/lib/jps.php docker/plugins/themes/jpsTheme/JpsThemePlugin.php tests/workflow.php; do
+            docker/lib/jps.php docker/plugins/themes/jpsTheme/JpsThemePlugin.php \
+            docker/plugins/paymethod/halykEpay/HalykEpayPlugin.php docker/plugins/paymethod/halykEpay/HalykEpayBank.php \
+            tests/workflow.php; do
             php -l "$file"
           done
+      - name: JavaScript syntax
+        run: node --check tests/card-payment.cjs
       - name: Journal settings are valid JSON
         run: |
           php -r 'json_decode(file_get_contents("journal/settings.json"), flags: JSON_THROW_ON_ERROR);'
@@ -60,6 +64,30 @@ jobs:
           ./ojs down
           ./ojs up
           ./ojs test
+      - name: Logs
+        if: failure()
+        run: docker compose logs --no-color --tail 300
+
+  card:
+    # An author pays the fee by card on Halyk Bank's real test page, in a browser. The bank's test service
+    # is outside our control, so this job does not fail the build: look at it after changing the payment
+    # plugin, and when it fails, check whether the bank changed its test service.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Browser
+        run: |
+          npm --prefix tests ci
+          npx --prefix tests playwright install --with-deps chromium
+      - name: Start OJS and create the journal
+        run: |
+          ./ojs init
+          ./ojs up
+          ./ojs install
+      - name: Pay by card on the bank's test page
+        run: ./ojs test-card
       - name: Logs
         if: failure()
         run: docker compose logs --no-color --tail 300

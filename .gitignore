@@ -1,3 +1,4 @@
 .env
 *.local
 backups/
+tests/node_modules/

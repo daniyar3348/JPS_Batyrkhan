@@ -17,6 +17,8 @@ Usage: ./ojs <command>
   configure   apply journal/settings.json to the journal; --dry-run shows the changes only
   demo-users  create test accounts for each role on a local copy (password: DEMO_PASSWORD in .env)
   test        check the site and run an article through the whole workflow
+  test-card   the same, with the author paying by card on Halyk Bank's test page in a browser
+              (needs Node.js; once: npm --prefix tests install && npx --prefix tests playwright install chromium)
   status      show the containers and their health
   logs [svc]  follow the logs (all services, or ojs, db, mailpit)
   shell       open a shell in the OJS container
@@ -131,6 +133,41 @@ test)
     wait_healthy ojs
     tests/smoke.sh
     docker compose exec -T ojs php <tests/workflow.php
+    ;;
+test-card)
+    require_docker
+    wait_healthy ojs
+    if ! command -v node >/dev/null || ! (cd tests && node -e "require('playwright')") >/dev/null 2>&1; then
+        echo "Needs Node.js and Playwright. Once: npm --prefix tests install && npx --prefix tests playwright install chromium" >&2
+        exit 1
+    fi
+    # The sign-in form takes at most 32 characters.
+    password="Jps-$(secret | cut -c1-24)"
+    log=$(mktemp)
+    shots=${JPS_SCREENSHOTS:-}
+    # The workflow test prepares an accepted article, prints its payment link and waits until it is paid.
+    docker compose exec -T -e JPS_CARD_PAYMENT=1 -e JPS_E2E_PASSWORD="$password" ojs php <tests/workflow.php >"$log" 2>&1 &
+    workflow=$!
+    url=
+    for _ in $(seq 1 300); do
+        url=$(sed -n 's/^PAY-BY-CARD //p' "$log" | head -n 1)
+        if [ -n "$url" ] || ! kill -0 "$workflow" 2>/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    card=0
+    if [ -n "$url" ]; then
+        echo "Paying $url"
+        (cd tests && JPS_E2E_PASSWORD="$password" node card-payment.cjs "$url" ${shots:+"$shots"}) || card=1
+    fi
+    result=0
+    wait "$workflow" || result=$?
+    grep -v '^PAY-BY-CARD ' "$log"
+    rm -f "$log"
+    if [ "$card" -ne 0 ] || [ "$result" -ne 0 ]; then
+        exit 1
+    fi
     ;;
 status)
     docker compose ps

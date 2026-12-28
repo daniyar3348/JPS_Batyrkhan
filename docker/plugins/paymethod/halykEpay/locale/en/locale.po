@@ -1,0 +1,82 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: \n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "plugins.paymethod.halykEpay.name"
+msgstr "Card payment (Halyk ePay)"
+
+msgid "plugins.paymethod.halykEpay.description"
+msgstr "Takes card payments through Halyk Bank's ePay payment page and records a fee as paid once the bank confirms it."
+
+msgid "plugins.paymethod.halykEpay.settings.testMode"
+msgstr "Test mode"
+
+msgid "plugins.paymethod.halykEpay.settings.testMode.description"
+msgstr "Payments go to Halyk Bank's test service and no money is taken. Without your own merchant details, the bank's public test merchant is used. Turn off once the contract with the bank is signed."
+
+msgid "plugins.paymethod.halykEpay.settings.clientId"
+msgstr "Client ID"
+
+msgid "plugins.paymethod.halykEpay.settings.terminalId"
+msgstr "Terminal ID"
+
+msgid "plugins.paymethod.halykEpay.settings.clientSecret"
+msgstr "Client secret"
+
+msgid "plugins.paymethod.halykEpay.pageTitle"
+msgstr "Pay by card"
+
+msgid "plugins.paymethod.halykEpay.item"
+msgstr "Payment for"
+
+msgid "plugins.paymethod.halykEpay.amount"
+msgstr "Amount"
+
+msgid "plugins.paymethod.halykEpay.howItWorks"
+msgstr "You will pay on the secure payment page of Halyk Bank of Kazakhstan. The journal never sees your card details. After paying you will come back here."
+
+msgid "plugins.paymethod.halykEpay.payButton"
+msgstr "Pay {$amount} {$currency} by card"
+
+msgid "plugins.paymethod.halykEpay.redirecting"
+msgstr "Opening the bank's payment page…"
+
+msgid "plugins.paymethod.halykEpay.scriptFailed"
+msgstr "The bank's payment page did not open."
+
+msgid "plugins.paymethod.halykEpay.tryAgain"
+msgstr "Try again"
+
+msgid "plugins.paymethod.halykEpay.toSubmission"
+msgstr "Back to your submission"
+
+msgid "plugins.paymethod.halykEpay.toSubmissions"
+msgstr "Go to your submissions"
+
+msgid "plugins.paymethod.halykEpay.paid"
+msgstr "Thank you. Your payment has been received."
+
+msgid "plugins.paymethod.halykEpay.declined"
+msgstr "The bank declined the payment (code {$code}) and no money was taken. You can try again, with another card if needed."
+
+msgid "plugins.paymethod.halykEpay.pending"
+msgstr "The bank has not confirmed a payment yet. If you have paid, <a href=\"{$checkUrl}\">check again</a> in a minute. If you left the bank's page before paying, you can start again."
+
+msgid "plugins.paymethod.halykEpay.notDue"
+msgstr "This payment has already been made or is no longer due."
+
+msgid "plugins.paymethod.halykEpay.startFailed"
+msgstr "The bank's payment page could not be opened just now. No money was taken. Please try again in a few minutes, or contact the journal if it keeps happening."
+
+msgid "plugins.paymethod.halykEpay.invalid"
+msgstr "This payment could not be confirmed. If money was taken from your card, please contact the journal and quote the order number from the bank's receipt."
+
+msgid "plugins.paymethod.halykEpay.bankDescription"
+msgstr "{$journal}: article processing charge, submission {$submissionId}"
+
+msgid "plugins.paymethod.halykEpay.log"
+msgstr "Publication fee of {$amount} {$currency} paid by card through Halyk ePay. Order number {$invoiceId}, bank reference {$reference}, transaction {$transactionId}."
