@@ -1,5 +1,5 @@
-# The journal's OJS image: PKP's official image plus our start and install scripts.
-# Our theme and payment plugin are added here in later stages.
+# The journal's OJS image: PKP's official image plus our scripts and plugins (the theme; the card payment
+# plugin comes in stage 4).
 ARG OJS_VERSION=3_5_0-7
 FROM pkpofficial/ojs:${OJS_VERSION}
 
@@ -7,6 +7,8 @@ USER root
 
 COPY --chmod=0755 bin/ /usr/local/bin/
 COPY lib/ /usr/local/lib/jps/
+# Added to OJS's own plugins; owned by root, so the web server can read them but not change them.
+COPY plugins/ /var/www/html/plugins/
 
 # config.inc.php lives on its own volume, so the installer's changes survive a rebuilt or updated image.
 # OJS always reads it from its own directory, hence the link.

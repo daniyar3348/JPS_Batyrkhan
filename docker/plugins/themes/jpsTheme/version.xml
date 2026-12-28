@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE version SYSTEM "../../../lib/pkp/dtd/pluginVersion.dtd">
+<!-- The journal's theme. Raise the release when the theme changes in a way OJS must register. -->
+<version>
+	<application>jpsTheme</application>
+	<type>plugins.themes</type>
+	<release>1.0.0.0</release>
+	<date>2026-12-28</date>
+	<lazy-load>1</lazy-load>
+	<class>JpsThemePlugin</class>
+</version>

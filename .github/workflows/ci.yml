@@ -23,7 +23,7 @@ jobs:
       - name: PHP syntax
         run: |
           for file in docker/bin/jps-config.php docker/bin/jps-configure docker/bin/jps-demo-users \
-            docker/lib/jps.php tests/workflow.php; do
+            docker/lib/jps.php docker/plugins/themes/jpsTheme/JpsThemePlugin.php tests/workflow.php; do
             php -l "$file"
           done
       - name: Journal settings are valid JSON

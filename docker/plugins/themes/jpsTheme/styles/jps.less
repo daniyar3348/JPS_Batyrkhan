@@ -1,0 +1,272 @@
+/**
+ * The journal's styles. They are compiled together with the default theme's (see JpsThemePlugin::init),
+ * so they use its variables: @bg-base is the journal's colour from the theme options, @primary the same
+ * colour made dark enough for text on white, @text-bg-base the text colour that reads on @bg-base.
+ */
+
+@jps-measure: 44rem; // comfortable line length for running text
+@jps-tint: mix(@bg-base, #fff, 7%);
+@jps-radius: 4px;
+
+// Keyboard focus is always visible, in the journal's colour.
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+	outline: 3px solid fade(@primary, 55%);
+	outline-offset: 2px;
+}
+
+a {
+	text-underline-offset: 0.15em;
+}
+
+// Header: the journal's colour with a slightly darker line under it.
+.pkp_structure_head {
+	border-bottom: 4px solid darken(@bg-base, 8%);
+}
+
+.pkp_site_name .is_text {
+	font-weight: @bold;
+	letter-spacing: -0.01em;
+}
+
+// Content column: no full-height rules beside it, more room around it.
+@media (min-width: @screen-tablet) {
+	.pkp_structure_main:before,
+	.pkp_structure_main:after {
+		display: none;
+	}
+}
+
+.pkp_structure_main {
+	h1 {
+		font-size: 2rem;
+		line-height: 1.25;
+		letter-spacing: -0.01em;
+	}
+
+	p,
+	li {
+		line-height: @line-base-large;
+	}
+}
+
+// Running text on the About and Submissions pages stays at a readable width.
+.page_about,
+.page_submissions,
+.page_privacy,
+.page_contact {
+	max-width: @jps-measure;
+}
+
+// Buttons
+.jps_button {
+	display: inline-block;
+	padding: 0.65rem 1.25rem;
+	border: 2px solid @primary;
+	border-radius: @jps-radius;
+	background: @bg;
+	color: @primary;
+	font-weight: @bold;
+	line-height: 1.4;
+	text-decoration: none;
+
+	&:hover {
+		background: mix(@primary, #fff, 10%);
+		color: @primary;
+	}
+}
+
+.jps_button_primary {
+	background: @primary;
+	color: #fff;
+
+	&:hover {
+		background: darken(@primary, 8%);
+		border-color: darken(@primary, 8%);
+		color: #fff;
+	}
+}
+
+// Home page
+.jps_intro {
+	margin: @base 0 @double;
+	padding: @double;
+	border-left: 4px solid @bg-base;
+	border-radius: 0 @jps-radius @jps-radius 0;
+	background: @jps-tint;
+
+	@media (min-width: @screen-tablet) {
+		padding: @triple;
+	}
+}
+
+.pkp_structure_main .jps_eyebrow {
+	margin: 0 0 @base;
+	color: @primary;
+	font-family: @font;
+	font-size: @font-sml;
+	font-weight: @bold;
+	letter-spacing: 0.08em;
+	line-height: @line-sml;
+	text-transform: uppercase;
+}
+
+.jps_intro_text {
+	max-width: @jps-measure;
+
+	p {
+		margin: 0 0 @base;
+		font-size: @font-lead;
+		line-height: 1.6;
+	}
+}
+
+.jps_actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: @base;
+	margin-top: @double;
+}
+
+.jps_facts_section {
+	margin-bottom: @triple;
+}
+
+.jps_facts {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: @double;
+	margin: 0 0 @double;
+	padding: 0;
+	list-style: none;
+
+	@media (min-width: @screen-tablet) {
+		grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+	}
+}
+
+.jps_fact {
+	padding-top: @base;
+	border-top: 3px solid @bg-base;
+}
+
+.pkp_structure_main .jps_fact_title {
+	margin: 0 0 @half;
+	font-size: @font-bump;
+	line-height: @line-bump;
+}
+
+.pkp_structure_main .jps_fact_text {
+	margin: 0;
+	color: @text-light;
+	font-size: @font-sml;
+	line-height: @line-base;
+}
+
+.jps_call {
+	margin-top: @triple;
+	padding: @double;
+	border: @bg-border;
+	border-radius: @jps-radius;
+
+	.pkp_structure_main & h2 {
+		margin-top: 0;
+	}
+
+	p {
+		max-width: @jps-measure;
+	}
+}
+
+// Article page: a larger title and an abstract that is easy to read.
+.obj_article_details {
+	.page_title {
+		font-size: 2rem;
+		line-height: 1.25;
+	}
+
+	.abstract {
+		max-width: @jps-measure;
+	}
+}
+
+.obj_galley_link {
+	border-radius: @jps-radius;
+}
+
+// Footer: the journal's colour, three columns on wide screens.
+.pkp_structure_footer_wrapper {
+	background: @bg-base;
+	color: @text-bg-base;
+
+	a {
+		color: @text-bg-base;
+		text-decoration: underline;
+
+		&:hover,
+		&:focus {
+			text-decoration: none;
+		}
+	}
+
+	a:focus-visible {
+		outline-color: @text-bg-base;
+	}
+}
+
+.jps_footer {
+	padding: @triple @double @double;
+	text-align: left;
+
+	h2 {
+		margin: 0 0 @base;
+		font-family: @font-heading;
+		font-size: @font-bump;
+		line-height: @line-bump;
+	}
+
+	p {
+		margin: 0 0 @half;
+		line-height: @line-base;
+	}
+
+	ul {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	li {
+		margin-bottom: @half;
+	}
+
+	.pkp_footer_content {
+		padding: @double 0 0;
+	}
+}
+
+.jps_footer_columns {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: @double;
+
+	@media (min-width: @screen-tablet) {
+		grid-template-columns: 2fr 2fr 1.5fr;
+	}
+}
+
+.jps_footer_bottom {
+	margin-top: @double;
+	padding-top: @double;
+	border-top: 1px solid @bg-base-border-color;
+	font-size: @font-sml;
+
+	@media (min-width: @screen-tablet) {
+		display: flex;
+		justify-content: space-between;
+		gap: @double;
+	}
+}

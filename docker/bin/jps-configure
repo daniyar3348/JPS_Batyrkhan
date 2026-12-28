@@ -3,8 +3,9 @@
 
 /**
  * Applies journal/settings.json and the texts in journal/texts/ to the journal, through OJS's own services
- * and with OJS's own validation. Settings missing from the file are left as they are; sections missing
- * from the file are reported, never deleted. Running it again changes nothing.
+ * and with OJS's own validation: the journal's settings, its sections and its theme. Settings missing
+ * from the file are left as they are; sections missing from the file are reported, never deleted.
+ * Running it again changes nothing.
  *
  * Usage: jps-configure [--dry-run]
  *   --dry-run  only show what would change
@@ -17,8 +18,14 @@ require '/usr/local/lib/jps/jps.php';
 use APP\facades\Repo;
 use APP\journal\Journal;
 use APP\section\Section;
+use APP\template\TemplateManager;
+use PKP\db\DAORegistry;
+use PKP\plugins\PluginRegistry;
+use PKP\plugins\ThemePlugin;
 use PKP\services\interfaces\EntityWriteInterface;
 use PKP\services\PKPSchemaService;
+use PKP\site\VersionCheck;
+use PKP\site\VersionDAO;
 
 use function Jps\fail;
 use function Jps\say;
@@ -39,8 +46,11 @@ foreach (array_keys($texts) as $key) {
     }
 }
 
-$changes = applyJournalSettings($journal, $journalSettings + $texts, $dryRun);
-$changes += applySections($journal, $settings['sections'] ?? [], $dryRun);
+$changes = array_merge(
+    applyJournalSettings($journal, $journalSettings + $texts, $dryRun),
+    applySections($journal, $settings['sections'] ?? [], $dryRun),
+    applyTheme($journal, $settings['theme'] ?? [], $dryRun),
+);
 
 if (!$changes) {
     say('The journal already matches journal/settings.json.');
@@ -204,4 +214,102 @@ function same(mixed $current, mixed $wanted, string $type): bool
         'array' => array_values((array) $current) === array_values((array) $wanted),
         default => trim((string) $current) === trim((string) $wanted),
     };
+}
+
+/**
+ * Makes the theme in docker/plugins/themes/<plugin> the journal's theme and sets its options, the way
+ * OJS's own theme settings form does (PKPContextController::editTheme).
+ *
+ * @return string[] what changed
+ */
+function applyTheme(Journal $journal, array $wanted, bool $dryRun): array
+{
+    if (!$wanted) {
+        return [];
+    }
+    $name = $wanted['plugin'] ?? fail('The "theme" block in settings.json has no "plugin".');
+    $versionFile = "/var/www/html/plugins/themes/{$name}/version.xml";
+    if (!preg_match('/^[a-z0-9]+$/i', $name) || !is_file($versionFile)) {
+        fail("There is no theme \"{$name}\" in OJS's plugins/themes.");
+    }
+    $journalId = $journal->getId();
+    $changes = [];
+
+    // OJS uses a plugin only once it is in its list of installed versions and enabled for the journal.
+    // OJS's installer does this for plugins that are there at installation; ours may come later.
+    $version = VersionCheck::parseVersionXML($versionFile)['version'];
+    $versionDao = DAORegistry::getDAO('VersionDAO'); /** @var VersionDAO $versionDao */
+    $installed = $versionDao->getCurrentVersion('plugins.themes', $name);
+    if (!$installed || $installed->compare($version) < 0) {
+        $changes[] = "theme {$name}: install version " . $version->getVersionString(false);
+        if (!$dryRun) {
+            $versionDao->insertVersion($version, true);
+        }
+    }
+    $theme = PluginRegistry::loadPlugin('themes', $name, $journalId);
+    if (!$theme instanceof ThemePlugin) {
+        fail("OJS cannot load the theme \"{$name}\"; see the OJS log (./ojs logs ojs).");
+    }
+    // The same check OJS makes when it loads themes, straight from the database (getEnabled() may answer
+    // from a cache).
+    if (!isset($versionDao->getCurrentProducts($journalId)['plugins.themes'][$name])) {
+        $changes[] = "theme {$name}: enable";
+        if (!$dryRun) {
+            $theme->updateSetting($journalId, 'enabled', true, 'bool');
+        }
+    }
+    if ($journal->getData('themePluginPath') !== $name) {
+        $changes[] = "journal theme: {$name}";
+        if (!$dryRun) {
+            $contextService = app()->get('context');
+            // edit() saves every setting of the object it is given, so it must not be a copy from before
+            // applyJournalSettings().
+            $journal = $contextService->get($journalId);
+            $errors = $contextService->validate(
+                EntityWriteInterface::VALIDATE_ACTION_EDIT,
+                ['themePluginPath' => $name],
+                $journal->getSupportedFormLocales(),
+                $journal->getPrimaryLocale()
+            );
+            if ($errors) {
+                fail("OJS does not accept the theme:\n" . json_encode($errors, JSON_PRETTY_PRINT));
+            }
+            $contextService->edit($journal, ['themePluginPath' => $name], \APP\core\Application::get()->getRequest());
+        }
+    }
+
+    // A theme declares its options, and those of its parent theme, when it starts.
+    PluginRegistry::loadPlugin('themes', 'default', $journalId);
+    $theme->init();
+    $config = $theme->getOptionsConfig();
+    $optionChanges = [];
+    foreach ($wanted['options'] ?? [] as $option => $value) {
+        if (!isset($config[$option])) {
+            fail("The theme has no option \"{$option}\". It has: " . implode(', ', array_keys($config)) . '.');
+        }
+        $allowed = array_column($config[$option]->options ?? [], 'value');
+        if ($allowed && !in_array($value, $allowed, true)) {
+            fail("The theme option {$option} cannot be \"{$value}\". It can be: " . implode(', ', $allowed) . '.');
+        }
+        if ($option === 'baseColour' && !preg_match('/^#[0-9a-f]{6}$/i', (string) $value)) {
+            fail("The theme option baseColour must be a colour like #1b3a5c, not \"{$value}\".");
+        }
+        if ($theme->getOption($option) !== $value) {
+            $optionChanges[$option] = $value;
+            $changes[] = "theme option {$option}";
+        }
+    }
+    if ($optionChanges && !$dryRun) {
+        foreach ($optionChanges as $option => $value) {
+            $theme->saveOption($option, $value, $journalId);
+        }
+    }
+
+    // Pages and styles are cached with the old theme and options.
+    if ($changes && !$dryRun) {
+        $templateMgr = TemplateManager::getManager(\APP\core\Application::get()->getRequest());
+        $templateMgr->clearTemplateCache();
+        $templateMgr->clearCssCache();
+    }
+    return $changes;
 }

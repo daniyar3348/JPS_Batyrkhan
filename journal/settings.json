@@ -104,5 +104,16 @@
       "abstractsNotRequired": true,
       "editorRestricted": true
     }
-  ]
+  ],
+
+  "theme": {
+    "//": "The site's look. plugin is the theme's folder in docker/plugins/themes. options are the theme's options, also editable in OJS under Website > Appearance > Theme.",
+    "plugin": "jpsTheme",
+    "options": {
+      "//baseColour": "TODO: the journal's colour, from its logo. The header and footer use it; links and buttons use a shade of it dark enough to read on white.",
+      "baseColour": "#1b3a5c",
+      "//typography": "Headings in Noto Serif, text in Noto Sans. Both are served by OJS itself and cover Latin and Cyrillic.",
+      "typography": "notoSerif_notoSans"
+    }
+  }
 }

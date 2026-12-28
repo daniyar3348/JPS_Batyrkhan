@@ -1,0 +1,88 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: \n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "plugins.themes.jpsTheme.name"
+msgstr "Journal Theme"
+
+msgid "plugins.themes.jpsTheme.description"
+msgstr "The journal's own theme, built on the default theme: a home page for authors and readers, a footer with the journal's details, and styles in the journal's colour."
+
+msgid "plugins.themes.jpsTheme.home.about"
+msgstr "About the journal"
+
+msgid "plugins.themes.jpsTheme.home.submit"
+msgstr "Submit a manuscript"
+
+msgid "plugins.themes.jpsTheme.home.guidelines"
+msgstr "Author guidelines"
+
+msgid "plugins.themes.jpsTheme.home.facts"
+msgstr "The journal at a glance"
+
+msgid "plugins.themes.jpsTheme.home.moreAbout"
+msgstr "More about the journal"
+
+msgid "plugins.themes.jpsTheme.home.call.title"
+msgstr "Call for papers"
+
+msgid "plugins.themes.jpsTheme.home.call.text"
+msgstr "The journal is accepting manuscripts for its first issue. Read the author guidelines, then submit your manuscript online; you will be able to follow it through review from your account."
+
+msgid "plugins.themes.jpsTheme.fact.review.1"
+msgstr "Anonymous peer review"
+
+msgid "plugins.themes.jpsTheme.fact.review.2"
+msgstr "Double-anonymous peer review"
+
+msgid "plugins.themes.jpsTheme.fact.review.3"
+msgstr "Open peer review"
+
+msgid "plugins.themes.jpsTheme.fact.review.reviewers"
+msgstr "Every paper is assessed by at least {$reviewers} independent reviewers before the editors decide."
+
+msgid "plugins.themes.jpsTheme.fact.review.text"
+msgstr "Every paper is assessed by independent reviewers before the editors decide."
+
+msgid "plugins.themes.jpsTheme.fact.openAccess"
+msgstr "Open access"
+
+msgid "plugins.themes.jpsTheme.fact.openAccess.text"
+msgstr "Articles are free to read on publication and may be reused under {$license}."
+
+msgid "plugins.themes.jpsTheme.fact.fee"
+msgstr "Article processing charge"
+
+msgid "plugins.themes.jpsTheme.fact.fee.text"
+msgstr "{$amount} {$currency}, paid by card only after acceptance. Submission and review are free."
+
+msgid "plugins.themes.jpsTheme.license.other"
+msgstr "the journal's licence"
+
+msgid "plugins.themes.jpsTheme.footer.journal"
+msgstr "Journal"
+
+msgid "plugins.themes.jpsTheme.footer.contact"
+msgstr "Contact"
+
+msgid "plugins.themes.jpsTheme.footer.links"
+msgstr "Information"
+
+msgid "plugins.themes.jpsTheme.footer.onlineIssn"
+msgstr "ISSN {$issn} (online)"
+
+msgid "plugins.themes.jpsTheme.footer.printIssn"
+msgstr "ISSN {$issn} (print)"
+
+msgid "plugins.themes.jpsTheme.footer.publishedBy"
+msgstr "Published by"
+
+msgid "plugins.themes.jpsTheme.footer.license"
+msgstr "Except where otherwise noted, articles are published under"
+
+msgid "plugins.themes.jpsTheme.footer.platform"
+msgstr "Published with Open Journal Systems"

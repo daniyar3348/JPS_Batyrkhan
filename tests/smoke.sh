@@ -63,6 +63,13 @@ expect 200 "$journal/login" 'name="password"'
 expect 200 "$journal/user/register" 'name="email"'
 expect 200 "$journal/oai?verb=Identify" "<repositoryName>"
 
+echo "Theme"
+# The journal's theme is active: its home page, its footer, its styles compiled into the stylesheet.
+expect 200 "$journal" 'class="jps_intro"'
+expect 200 "$journal" "Article processing charge"
+expect 200 "$journal/about" 'class="jps_footer_columns"'
+expect 200 "$journal/\$\$\$call\$\$\$/page/page/css?name=stylesheet" ".jps_intro"
+
 echo "Access control"
 expect 302 "$base/index/admin"
 expect 302 "$journal/management/settings/context"
