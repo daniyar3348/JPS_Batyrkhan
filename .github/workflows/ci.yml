@@ -31,14 +31,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Settings with throwaway passwords
-        run: |
-          cp .env.example .env
-          sed -i \
-            -e "s/^DB_PASSWORD=$/DB_PASSWORD=$(openssl rand -hex 16)/" \
-            -e "s/^DB_ROOT_PASSWORD=$/DB_ROOT_PASSWORD=$(openssl rand -hex 16)/" \
-            -e "s/^OJS_ADMIN_PASSWORD=$/OJS_ADMIN_PASSWORD=Ci-$(openssl rand -hex 12)/" \
-            .env
+      - name: Settings with new random passwords
+        run: ./ojs init
       - name: Start OJS
         run: ./ojs up
       - name: Install OJS and create the journal

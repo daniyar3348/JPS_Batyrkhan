@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Everyday commands for the journal's OJS. Run ./ojs help for the list.
+# Works on Linux, macOS and Windows (in Git Bash), wherever Docker with Compose v2 runs.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# Git Bash on Windows rewrites arguments that look like paths; Docker needs them as they are.
+export MSYS_NO_PATHCONV=1
 
 usage() {
     cat <<'EOF'
 Usage: ./ojs <command>
 
+  init        create .env from .env.example with new random passwords
   up          build the image and start OJS, the database and Mailpit
   install     install OJS and create the journal (safe to run again)
   status      show the containers and their health
@@ -20,11 +25,12 @@ EOF
 # Reads .env without running it as shell code: values may contain spaces and brackets.
 load_env() {
     if [ ! -f .env ]; then
-        echo "No .env file. Copy .env.example to .env and fill it in." >&2
+        echo "No .env file. Run ./ojs init to create one." >&2
         exit 1
     fi
     local line key value
     while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'} # saved by a Windows editor
         case "$line" in '' | '#'*) continue ;; esac
         key=${line%%=*}
         value=${line#*=}
@@ -35,10 +41,34 @@ load_env() {
     done <.env
 }
 
+require_docker() {
+    if ! command -v docker >/dev/null; then
+        echo "Docker is not installed. Install Docker Desktop (Windows, macOS) or Docker Engine (Linux)." >&2
+        exit 1
+    fi
+    if ! docker compose version >/dev/null 2>&1; then
+        echo "Docker Compose v2 is missing: 'docker compose' does not work. Update Docker." >&2
+        exit 1
+    fi
+    if ! docker info >/dev/null 2>&1; then
+        echo "Docker is not running. Start Docker Desktop (or the docker service) and try again." >&2
+        exit 1
+    fi
+}
+
+secret() {
+    od -An -N16 -tx1 /dev/urandom | tr -d ' \n'
+}
+
 wait_healthy() {
     local service=$1 id state
     id=$(docker compose ps -q "$service")
-    for _ in $(seq 1 90); do
+    if [ -z "$id" ]; then
+        echo "$service is not running; start it with ./ojs up" >&2
+        exit 1
+    fi
+    # The first start can be slow: on a Mac with an Apple chip OJS runs under emulation.
+    for _ in $(seq 1 150); do
         state=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id")
         if [ "$state" = healthy ]; then
             return 0
@@ -51,13 +81,26 @@ wait_healthy() {
 
 command=${1:-help}
 case "$command" in
+init)
+    if [ -f .env ]; then
+        echo ".env already exists; nothing changed." >&2
+        exit 1
+    fi
+    sed -e "s/^DB_PASSWORD=$/DB_PASSWORD=$(secret)/" \
+        -e "s/^DB_ROOT_PASSWORD=$/DB_ROOT_PASSWORD=$(secret)/" \
+        -e "s/^OJS_ADMIN_PASSWORD=$/OJS_ADMIN_PASSWORD=$(secret)/" \
+        .env.example >.env
+    echo "Created .env with new passwords. The administrator's password is OJS_ADMIN_PASSWORD in .env."
+    ;;
 up)
+    require_docker
     load_env
     docker compose up -d --build
     wait_healthy ojs
     echo "OJS is running at $OJS_BASE_URL"
     ;;
 install)
+    require_docker
     load_env
     wait_healthy ojs
     docker compose exec -T \

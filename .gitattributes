@@ -1,0 +1,5 @@
+# Unix line endings everywhere, also in a Windows checkout: the scripts run in Linux containers and in
+# Git Bash, and a carriage return at the end of "#!/bin/sh" breaks them.
+* text=auto eol=lf
+*.png binary
+*.jpg binary

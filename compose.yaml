@@ -25,6 +25,8 @@ services:
       args:
         OJS_VERSION: ${OJS_VERSION:-3_5_0-7}
     image: jps-ojs:${OJS_VERSION:-3_5_0-7}
+    # PKP publishes OJS for Intel/AMD processors only; a Mac with an Apple chip runs it under emulation.
+    platform: linux/amd64
     restart: unless-stopped
     depends_on:
       db:

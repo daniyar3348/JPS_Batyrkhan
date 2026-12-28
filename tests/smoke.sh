@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 
 # Same reader as ./ojs: values may contain spaces and brackets.
 while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
     case "$line" in '' | '#'*) continue ;; esac
     value=${line#*=}
     if [[ $value =~ ^\"(.*)\"$ || $value =~ ^\'(.*)\'$ ]]; then
