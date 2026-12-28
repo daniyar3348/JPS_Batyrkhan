@@ -27,7 +27,8 @@ jobs:
             php -l "$file"
           done
       - name: Journal settings are valid JSON
-        run: php -r 'json_decode(file_get_contents("journal/settings.json"), flags: JSON_THROW_ON_ERROR);'
+        run: |
+          php -r 'json_decode(file_get_contents("journal/settings.json"), flags: JSON_THROW_ON_ERROR);'
       - name: Compose file
         run: cp .env.example .env && DB_PASSWORD=x DB_ROOT_PASSWORD=x docker compose config --quiet
 
