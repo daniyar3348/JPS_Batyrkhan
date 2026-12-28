@@ -1,0 +1,207 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * Applies journal/settings.json and the texts in journal/texts/ to the journal, through OJS's own services
+ * and with OJS's own validation. Settings missing from the file are left as they are; sections missing
+ * from the file are reported, never deleted. Running it again changes nothing.
+ *
+ * Usage: jps-configure [--dry-run]
+ *   --dry-run  only show what would change
+ */
+
+declare(strict_types=1);
+
+require '/usr/local/lib/jps/jps.php';
+
+use APP\facades\Repo;
+use APP\journal\Journal;
+use APP\section\Section;
+use PKP\services\interfaces\EntityWriteInterface;
+use PKP\services\PKPSchemaService;
+
+use function Jps\fail;
+use function Jps\say;
+use function Jps\settings;
+use function Jps\start;
+
+const LOCALE = 'en';
+
+$dryRun = in_array('--dry-run', $argv, true);
+$settings = settings();
+$journalSettings = $settings['journal'] ?? fail('settings.json has no "journal" block.');
+$journal = start();
+
+$texts = loadTexts($journalSettings);
+foreach (array_keys($texts) as $key) {
+    if (array_key_exists($key, $journalSettings)) {
+        fail("\"{$key}\" is set both in settings.json and in texts/{$key}.html; keep one.");
+    }
+}
+
+$changes = applyJournalSettings($journal, $journalSettings + $texts, $dryRun);
+$changes += applySections($journal, $settings['sections'] ?? [], $dryRun);
+
+if (!$changes) {
+    say('The journal already matches journal/settings.json.');
+} else {
+    say(($dryRun ? 'Would change ' : 'Changed ') . count($changes) . ':');
+    foreach ($changes as $change) {
+        echo "  - {$change}\n";
+    }
+}
+
+/**
+ * The texts in journal/texts/<setting>.html, with {{placeholders}} filled from the settings.
+ *
+ * @return array<string, string>
+ */
+function loadTexts(array $journalSettings): array
+{
+    $values = [
+        'journalName' => $journalSettings['name'],
+        'publisher' => $journalSettings['publisherInstitution'] ?? '',
+        'contactEmail' => $journalSettings['contactEmail'] ?? '',
+        'currency' => $journalSettings['currency'] ?? '',
+        'publicationFee' => isset($journalSettings['publicationFee'])
+            ? rtrim(rtrim(number_format((float) $journalSettings['publicationFee'], 2, '.', ''), '0'), '.')
+            : '',
+    ];
+    $texts = [];
+    foreach (glob(\Jps\JOURNAL_DIR . '/texts/*.html') as $file) {
+        $text = trim(file_get_contents($file));
+        $text = preg_replace_callback('/\{\{(\w+)\}\}/', function ($m) use ($values, $file) {
+            return array_key_exists($m[1], $values)
+                ? htmlspecialchars((string) $values[$m[1]])
+                : fail(basename($file) . " uses an unknown placeholder {{{$m[1]}}}.");
+        }, $text);
+        $texts[basename($file, '.html')] = $text;
+    }
+    return $texts;
+}
+
+/** @return string[] what changed */
+function applyJournalSettings(Journal $journal, array $wanted, bool $dryRun): array
+{
+    $schemaService = app()->get('schema'); /** @var PKPSchemaService $schemaService */
+    $schema = $schemaService->get(PKPSchemaService::SCHEMA_CONTEXT);
+    $multilingual = $schemaService->getMultilingualProps(PKPSchemaService::SCHEMA_CONTEXT);
+
+    $params = [];
+    $changes = [];
+    foreach ($wanted as $key => $value) {
+        if ($key === 'urlPath') {
+            continue;
+        }
+        if (!isset($schema->properties->{$key})) {
+            fail("\"{$key}\" is not a journal setting in OJS.");
+        }
+        $type = $schema->properties->{$key}->type;
+        if (in_array($key, $multilingual, true)) {
+            $current = $journal->getData($key, LOCALE);
+            $value = [LOCALE => $value];
+            $same = same($current, $value[LOCALE], $type);
+        } else {
+            $current = $journal->getData($key);
+            $same = same($current, $value, $type);
+        }
+        if (!$same) {
+            $params[$key] = $value;
+            $changes[] = "journal setting {$key}";
+        }
+    }
+    if (!$params) {
+        return [];
+    }
+
+    $contextService = app()->get('context');
+    $errors = $contextService->validate(
+        EntityWriteInterface::VALIDATE_ACTION_EDIT,
+        $params + ['id' => $journal->getId()],
+        $journal->getSupportedFormLocales(),
+        $journal->getPrimaryLocale()
+    );
+    if ($errors) {
+        fail("OJS does not accept these journal settings:\n" . json_encode($errors, JSON_PRETTY_PRINT));
+    }
+    if (!$dryRun) {
+        $contextService->edit($journal, $params, \APP\core\Application::get()->getRequest());
+    }
+    return $changes;
+}
+
+/** @return string[] what changed */
+function applySections(Journal $journal, array $wanted, bool $dryRun): array
+{
+    $changes = [];
+    $existing = [];
+    foreach (Repo::section()->getCollector()->filterByContextIds([$journal->getId()])->getMany() as $section) {
+        $existing[$section->getData('abbrev', LOCALE)] = $section;
+    }
+
+    $schemaService = app()->get('schema'); /** @var PKPSchemaService $schemaService */
+    $schema = $schemaService->get(PKPSchemaService::SCHEMA_SECTION);
+    $multilingual = $schemaService->getMultilingualProps(PKPSchemaService::SCHEMA_SECTION);
+
+    foreach (array_values($wanted) as $sequence => $props) {
+        $abbrev = $props['abbrev'] ?? fail('Every section needs an "abbrev".');
+        $props['sequence'] = $sequence;
+        $params = [];
+        $section = $existing[$abbrev] ?? null;
+        foreach ($props as $key => $value) {
+            if (!isset($schema->properties->{$key})) {
+                fail("\"{$key}\" is not a section setting in OJS (section {$abbrev}).");
+            }
+            $type = $schema->properties->{$key}->type;
+            $isMultilingual = in_array($key, $multilingual, true);
+            $current = $section?->getData($key, $isMultilingual ? LOCALE : null);
+            if (!$section || !same($current, $value, $type)) {
+                $params[$key] = $isMultilingual ? [LOCALE => $value] : $value;
+            }
+        }
+        if (!$params) {
+            continue;
+        }
+
+        $errors = Repo::section()->validate($section, $params + ['contextId' => $journal->getId()], $journal);
+        if ($errors) {
+            fail("OJS does not accept section {$abbrev}:\n" . json_encode($errors, JSON_PRETTY_PRINT));
+        }
+        if ($section) {
+            $changes[] = "section {$abbrev}: " . implode(', ', array_keys($params));
+            if (!$dryRun) {
+                Repo::section()->edit($section, $params);
+            }
+        } else {
+            $changes[] = "new section {$abbrev}";
+            if (!$dryRun) {
+                /** @var Section $new */
+                $new = Repo::section()->newDataObject($params + ['contextId' => $journal->getId()]);
+                Repo::section()->add($new);
+            }
+        }
+    }
+
+    $listed = array_column($wanted, 'abbrev');
+    foreach (array_keys($existing) as $abbrev) {
+        if (!in_array($abbrev, $listed, true)) {
+            say("Note: section {$abbrev} exists in OJS but not in settings.json; left as it is.");
+        }
+    }
+    return $changes;
+}
+
+/** Whether a stored value equals the wanted one, once both are read as the setting's type. */
+function same(mixed $current, mixed $wanted, string $type): bool
+{
+    if ($wanted === null || $current === null || $current === '') {
+        return ($wanted === null || $wanted === '') && ($current === null || $current === '' || $current === []);
+    }
+    return match ($type) {
+        'boolean' => (bool) $current === (bool) $wanted,
+        'integer' => (int) $current === (int) $wanted,
+        'number' => (float) $current === (float) $wanted,
+        'array' => array_values((array) $current) === array_values((array) $wanted),
+        default => trim((string) $current) === trim((string) $wanted),
+    };
+}

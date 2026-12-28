@@ -14,6 +14,9 @@ Usage: ./ojs <command>
   init        create .env from .env.example with new random passwords
   up          build the image and start OJS, the database and Mailpit
   install     install OJS and create the journal (safe to run again)
+  configure   apply journal/settings.json to the journal; --dry-run shows the changes only
+  demo-users  create test accounts for each role on a local copy (password: DEMO_PASSWORD in .env)
+  test        check the site and run an article through the whole workflow
   status      show the containers and their health
   logs [svc]  follow the logs (all services, or ojs, db, mailpit)
   shell       open a shell in the OJS container
@@ -89,6 +92,7 @@ init)
     sed -e "s/^DB_PASSWORD=$/DB_PASSWORD=$(secret)/" \
         -e "s/^DB_ROOT_PASSWORD=$/DB_ROOT_PASSWORD=$(secret)/" \
         -e "s/^OJS_ADMIN_PASSWORD=$/OJS_ADMIN_PASSWORD=$(secret)/" \
+        -e "s/^DEMO_PASSWORD=$/DEMO_PASSWORD=$(secret)/" \
         .env.example >.env
     echo "Created .env with new passwords. The administrator's password is OJS_ADMIN_PASSWORD in .env."
     ;;
@@ -103,11 +107,30 @@ install)
     require_docker
     load_env
     wait_healthy ojs
-    docker compose exec -T \
-        -e OJS_ADMIN_USERNAME -e OJS_ADMIN_PASSWORD -e OJS_ADMIN_EMAIL \
-        -e JOURNAL_PATH -e JOURNAL_NAME -e JOURNAL_ACRONYM \
-        -e JOURNAL_CONTACT_NAME -e JOURNAL_CONTACT_EMAIL -e JOURNAL_COUNTRY \
-        ojs jps-install
+    docker compose exec -T -e OJS_ADMIN_USERNAME -e OJS_ADMIN_PASSWORD -e OJS_ADMIN_EMAIL ojs jps-install
+    ;;
+configure)
+    require_docker
+    wait_healthy ojs
+    docker compose exec -T ojs jps-configure "${@:2}"
+    ;;
+demo-users)
+    require_docker
+    load_env
+    if [ -z "${DEMO_PASSWORD:-}" ]; then
+        DEMO_PASSWORD=$(secret)
+        printf '\n# Password of the test accounts made by ./ojs demo-users.\nDEMO_PASSWORD=%s\n' "$DEMO_PASSWORD" >>.env
+        export DEMO_PASSWORD
+        echo "Added DEMO_PASSWORD to .env."
+    fi
+    wait_healthy ojs
+    docker compose exec -T -e DEMO_PASSWORD ojs jps-demo-users
+    ;;
+test)
+    require_docker
+    wait_healthy ojs
+    tests/smoke.sh
+    docker compose exec -T ojs php <tests/workflow.php
     ;;
 status)
     docker compose ps

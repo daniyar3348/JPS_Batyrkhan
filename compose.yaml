@@ -55,6 +55,8 @@ services:
       - ojs-config:/var/www/config
       - ojs-files:/var/www/files
       - ojs-public:/var/www/html/public
+      # The journal's settings and texts, applied by ./ojs configure.
+      - ./journal:/var/www/jps/journal:ro
 
   # Catches every e-mail OJS sends; read them at http://localhost:8025. Local work only.
   mailpit:

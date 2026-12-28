@@ -1,0 +1,108 @@
+{
+  "//": "The journal's settings, applied with ./ojs configure. Long texts are in texts/<setting>.html. Keys starting with // are comments. Values marked TODO in docs/PLAN.md are working values that wait for the editors' decisions.",
+
+  "journal": {
+    "//identity": "Name, initials, contacts and publisher. TODO: real name, initials, publisher and addresses.",
+    "urlPath": "journal",
+    "name": "Journal (working title)",
+    "acronym": "JWT",
+    "abbreviation": "J. Work. Title",
+    "publisherInstitution": "Publisher (working title)",
+    "publisherUrl": null,
+    "country": "KZ",
+    "onlineIssn": null,
+    "printIssn": null,
+    "contactName": "Editorial Office",
+    "contactEmail": "editor@journal.example",
+    "contactAffiliation": "Publisher (working title)",
+    "mailingAddress": "Almaty, Kazakhstan",
+    "supportName": "Technical Support",
+    "supportEmail": "support@journal.example",
+    "searchDescription": "A peer-reviewed open access journal.",
+
+    "//review": "Double-anonymous peer review by at least two reviewers. Reviewers get one-click access from the invitation and see the files only after they accept. Reminders: 3 days before the reply is due and 3 days after; 7 days before the review is due and 3 days after.",
+    "defaultReviewMode": 2,
+    "numReviewsPerSubmission": 2,
+    "numWeeksPerResponse": 2,
+    "numWeeksPerReview": 4,
+    "numDaysBeforeReviewResponseReminderDue": 3,
+    "numDaysAfterReviewResponseReminderDue": 3,
+    "numDaysBeforeReviewSubmitReminderDue": 7,
+    "numDaysAfterReviewSubmitReminderDue": 3,
+    "reviewerAccessKeysEnabled": true,
+    "restrictReviewerFileAccess": true,
+    "showEnsuringLink": true,
+    "rateReviewerOnQuality": true,
+
+    "//submissions": "What authors are asked for. Keywords are required; references, funding and data availability are asked for. Authors declare competing interests.",
+    "keywords": "require",
+    "citations": "request",
+    "agencies": "request",
+    "dataAvailability": "request",
+    "requireAuthorCompetingInterests": true,
+    "disableUserReg": false,
+
+    "//licence": "Open access under CC BY 4.0; authors keep the copyright.",
+    "publishingMode": 0,
+    "copyrightHolderType": "author",
+    "copyrightYearBasis": "issue",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+    "enableOai": true,
+
+    "//fee": "Article processing charge, requested by the editor when a manuscript is accepted. It is collected only once a payment plugin is chosen (stage 4: card payments). TODO: amount and currency.",
+    "paymentsEnabled": true,
+    "currency": "USD",
+    "publicationFee": 100,
+    "publicationFeeName": "Article Processing Charge",
+
+    "//doi": "DOIs for articles, made when an article reaches copyediting. Switched on at launch with the journal's Crossref prefix (stage 6).",
+    "enableDois": false,
+    "doiPrefix": null,
+    "enabledDoiTypes": ["publication"],
+    "doiCreationTime": "copyEditCreationTime",
+    "doiSuffixType": "default"
+  },
+
+  "//sections": "The journal's sections in display order, matched by abbrev. TODO: confirm the list.",
+  "sections": [
+    {
+      "abbrev": "ART",
+      "title": "Research Articles",
+      "policy": "<p>Original research. Up to 8,000 words, excluding references. Double-anonymous peer review.</p>",
+      "metaReviewed": true,
+      "metaIndexed": true,
+      "abstractsNotRequired": false,
+      "editorRestricted": false,
+      "wordCount": 300
+    },
+    {
+      "abbrev": "REV",
+      "title": "Review Articles",
+      "policy": "<p>Critical reviews of a field. Up to 10,000 words, excluding references. Double-anonymous peer review.</p>",
+      "metaReviewed": true,
+      "metaIndexed": true,
+      "abstractsNotRequired": false,
+      "editorRestricted": false,
+      "wordCount": 300
+    },
+    {
+      "abbrev": "SC",
+      "title": "Short Communications",
+      "policy": "<p>Brief reports of new findings. Up to 3,000 words, excluding references. Double-anonymous peer review.</p>",
+      "metaReviewed": true,
+      "metaIndexed": true,
+      "abstractsNotRequired": false,
+      "editorRestricted": false,
+      "wordCount": 200
+    },
+    {
+      "abbrev": "ED",
+      "title": "Editorials",
+      "policy": "<p>Written or invited by the editors. Not peer reviewed.</p>",
+      "metaReviewed": false,
+      "metaIndexed": true,
+      "abstractsNotRequired": true,
+      "editorRestricted": true
+    }
+  ]
+}

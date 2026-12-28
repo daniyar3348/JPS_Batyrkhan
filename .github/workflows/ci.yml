@@ -21,7 +21,13 @@ jobs:
       - name: Shell scripts
         run: shellcheck ojs docker/bin/jps-start docker/bin/jps-install docker/bin/jps-host tests/smoke.sh
       - name: PHP syntax
-        run: php -l docker/bin/jps-config.php
+        run: |
+          for file in docker/bin/jps-config.php docker/bin/jps-configure docker/bin/jps-demo-users \
+            docker/lib/jps.php tests/workflow.php; do
+            php -l "$file"
+          done
+      - name: Journal settings are valid JSON
+        run: php -r 'json_decode(file_get_contents("journal/settings.json"), flags: JSON_THROW_ON_ERROR);'
       - name: Compose file
         run: cp .env.example .env && DB_PASSWORD=x DB_ROOT_PASSWORD=x docker compose config --quiet
 
@@ -35,20 +41,24 @@ jobs:
         run: ./ojs init
       - name: Start OJS
         run: ./ojs up
-      - name: Install OJS and create the journal
+      - name: Install OJS, create the journal and apply its settings
         run: ./ojs install
-      - name: Check the site
-        run: tests/smoke.sh
-      - name: A second install changes nothing
+      - name: Check the site and run an article through the workflow
+        run: ./ojs test
+      - name: A second install and configure change nothing
         run: |
           ./ojs install | tee install.log
           grep -q 'OJS is already installed' install.log
           grep -q 'already exists' install.log
+          ./ojs configure --dry-run | tee configure.log
+          grep -q 'already matches' configure.log
+      - name: Test accounts
+        run: ./ojs demo-users
       - name: Data survives a restart
         run: |
           ./ojs down
           ./ojs up
-          tests/smoke.sh
+          ./ojs test
       - name: Logs
         if: failure()
         run: docker compose logs --no-color --tail 300

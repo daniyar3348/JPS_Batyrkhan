@@ -3,13 +3,14 @@
 # Installs OJS through its own installer, then creates the journal through the OJS API, the same way a
 # browser would. Run it again at any time: whatever is already done is skipped.
 #
-# Needs, besides the container's settings: OJS_ADMIN_USERNAME, OJS_ADMIN_PASSWORD, OJS_ADMIN_EMAIL,
-# JOURNAL_PATH, JOURNAL_NAME, JOURNAL_ACRONYM, JOURNAL_CONTACT_NAME, JOURNAL_CONTACT_EMAIL.
+# Needs, besides the container's settings: OJS_ADMIN_USERNAME, OJS_ADMIN_PASSWORD, OJS_ADMIN_EMAIL.
+# The journal's name, address and contacts come from journal/settings.json; once the journal is created,
+# jps-configure applies the rest of that file.
 set -euo pipefail
 
 conf=/var/www/config/config.inc.php
-for name in OJS_BASE_URL OJS_ADMIN_USERNAME OJS_ADMIN_PASSWORD OJS_ADMIN_EMAIL \
-    JOURNAL_PATH JOURNAL_NAME JOURNAL_ACRONYM JOURNAL_CONTACT_NAME JOURNAL_CONTACT_EMAIL; do
+settings=/var/www/jps/journal/settings.json
+for name in OJS_BASE_URL OJS_ADMIN_USERNAME OJS_ADMIN_PASSWORD OJS_ADMIN_EMAIL; do
     if [ -z "${!name:-}" ]; then
         echo "[jps-install] $name is not set." >&2
         exit 1
@@ -126,6 +127,14 @@ fi
 # --- 2. The journal ---------------------------------------------------------------------------------
 # Its public page tells whether it exists, without signing in: the administrator may have changed the
 # password since the first install.
+journal_value() {
+    php -r '$j = json_decode(file_get_contents($argv[1]), true)["journal"] ?? [];
+        if (!isset($j[$argv[2]]) || !is_string($j[$argv[2]])) { fwrite(STDERR, "journal.$argv[2] is missing in $argv[1]\n"); exit(1); }
+        echo $j[$argv[2]];' "$settings" "$1"
+}
+JOURNAL_PATH=$(journal_value urlPath)
+JOURNAL_NAME=$(journal_value name)
+
 status=$(http -o /dev/null -w '%{http_code}' "http://127.0.0.1/index.php/$JOURNAL_PATH")
 if [ "$status" = 200 ]; then
     say "The journal \"$JOURNAL_PATH\" already exists."
@@ -155,17 +164,19 @@ else
         fail "Signed in, but the administration page did not load."
     fi
 
-    body=$(php -r 'echo json_encode([
-        "urlPath" => getenv("JOURNAL_PATH"),
-        "name" => ["en" => getenv("JOURNAL_NAME")],
-        "acronym" => ["en" => getenv("JOURNAL_ACRONYM")],
-        "contactName" => getenv("JOURNAL_CONTACT_NAME"),
-        "contactEmail" => getenv("JOURNAL_CONTACT_EMAIL"),
-        "primaryLocale" => "en",
-        "supportedLocales" => ["en"],
-        "country" => getenv("JOURNAL_COUNTRY") ?: "KZ",
-        "enabled" => true,
-    ], JSON_UNESCAPED_UNICODE);')
+    # What OJS needs to create a journal; jps-configure sets everything else.
+    body=$(php -r '$j = json_decode(file_get_contents($argv[1]), true)["journal"];
+        echo json_encode([
+            "urlPath" => $j["urlPath"],
+            "name" => ["en" => $j["name"]],
+            "acronym" => ["en" => $j["acronym"]],
+            "contactName" => $j["contactName"],
+            "contactEmail" => $j["contactEmail"],
+            "primaryLocale" => "en",
+            "supportedLocales" => ["en"],
+            "country" => $j["country"],
+            "enabled" => true,
+        ], JSON_UNESCAPED_UNICODE);' "$settings")
     status=$(http -o "$page" -w '%{http_code}' -X POST \
         -H "X-Csrf-Token: $token" -H "Accept: application/json" -H "Content-Type: application/json" \
         --data "$body" http://127.0.0.1/index.php/index/api/v1/contexts)
@@ -176,6 +187,8 @@ else
         exit 1
     fi
     say "Journal created; $OJS_ADMIN_USERNAME is its journal manager."
+    say "Applying journal/settings.json..."
+    jps-configure
 fi
 
 base=${OJS_BASE_URL%/}

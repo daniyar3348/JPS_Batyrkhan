@@ -6,6 +6,7 @@ FROM pkpofficial/ojs:${OJS_VERSION}
 USER root
 
 COPY --chmod=0755 bin/ /usr/local/bin/
+COPY lib/ /usr/local/lib/jps/
 
 # config.inc.php lives on its own volume, so the installer's changes survive a rebuilt or updated image.
 # OJS always reads it from its own directory, hence the link.

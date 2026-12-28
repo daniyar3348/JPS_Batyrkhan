@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Checks a running, installed OJS from the outside, the way a visitor would.
-# Usage: tests/smoke.sh   (reads OJS_BASE_URL, JOURNAL_PATH, JOURNAL_NAME, MAILPIT_PORT from .env)
+# Usage: tests/smoke.sh   (reads the site's address from .env and the journal's from journal/settings.json)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export MSYS_NO_PATHCONV=1
 
 # Same reader as ./ojs: values may contain spaces and brackets.
 while IFS= read -r line || [ -n "$line" ]; do
@@ -14,6 +15,14 @@ while IFS= read -r line || [ -n "$line" ]; do
     fi
     export "${line%%=*}=$value"
 done <.env
+
+# A value of journal/settings.json, read by PHP in the OJS container: the host may have no JSON tool.
+journal_setting() {
+    docker compose exec -T ojs php -r 'echo json_decode(file_get_contents("/var/www/jps/journal/settings.json"), true)["journal"][$argv[1]] ?? "";' "$1"
+}
+JOURNAL_PATH=$(journal_setting urlPath)
+JOURNAL_NAME=$(journal_setting name)
+FEE=$(journal_setting publicationFee)
 
 base=${OJS_BASE_URL%/}
 journal=$base/$JOURNAL_PATH
@@ -46,6 +55,9 @@ expect 302 "$base/"
 expect 200 "$journal" "<title>"
 expect 200 "$journal" "$JOURNAL_NAME"
 expect 200 "$journal/about" "$JOURNAL_NAME"
+expect 200 "$journal/about" "article processing charge of $FEE"
+expect 200 "$journal/about/submissions" "Author Guidelines"
+expect 200 "$journal/about/submissions" "Research Articles"
 expect 200 "$journal/issue/archive"
 expect 200 "$journal/login" 'name="password"'
 expect 200 "$journal/user/register" 'name="email"'

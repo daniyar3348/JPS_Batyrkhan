@@ -1,0 +1,43 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * Creates test accounts for each editorial role, so the workflow can be tried on a local copy.
+ * All of them use the password in DEMO_PASSWORD. Refuses to run on a public site.
+ */
+
+declare(strict_types=1);
+
+require '/usr/local/lib/jps/jps.php';
+
+use function Jps\ensureUser;
+use function Jps\fail;
+use function Jps\say;
+use function Jps\start;
+
+$host = parse_url((string) getenv('OJS_BASE_URL'), PHP_URL_HOST);
+if (!in_array($host, ['localhost', '127.0.0.1'], true)) {
+    fail("Test accounts are only for a local copy; this site is {$host}.");
+}
+$password = getenv('DEMO_PASSWORD') ?: fail('DEMO_PASSWORD is not set.');
+
+$journal = start();
+
+// username => [given name, family name, roles (abbreviations of the journal's user groups)]
+$accounts = [
+    'editor' => ['Elena', 'Editor', ['JE']],
+    'sectioneditor' => ['Sanzhar', 'Section-Editor', ['SecE']],
+    'reviewer1' => ['Ruslan', 'Reviewer', ['R']],
+    'reviewer2' => ['Raushan', 'Reviewer', ['R']],
+    'author' => ['Aigerim', 'Author', ['AU']],
+];
+
+foreach ($accounts as $username => [$given, $family, $roles]) {
+    ensureUser($journal, $username, $password, "{$username}@demo.example", $given, $family, $roles);
+}
+
+say('Test accounts, all with the password DEMO_PASSWORD from .env:');
+foreach ($accounts as $username => [, , $roles]) {
+    printf("  %-14s %s\n", $username, implode(', ', $roles));
+}
+say('Their e-mail goes to Mailpit, like all mail of a local copy.');
