@@ -2,15 +2,17 @@
 <?php
 
 /**
- * Sends a warning to ALERT_EMAIL through OJS's own mail settings, for example when a backup fails.
+ * Sends a warning to ALERT_EMAIL through OJS's own mail settings, for example when a backup fails, and says
+ * plainly when the mail service does not take it.
  * Usage: jps-alert "<subject>" < message
  */
 
 declare(strict_types=1);
 
-use Illuminate\Mail\Message;
 use Illuminate\Support\Facades\Mail;
 use PKP\config\Config;
+use Symfony\Component\Mime\Address;
+use Symfony\Component\Mime\Email;
 
 require '/usr/local/lib/jps/jps.php';
 
@@ -19,8 +21,18 @@ $to = getenv('ALERT_EMAIL') ?: Jps\fail('ALERT_EMAIL is not set in .env, so the 
 $from = Config::getVar('email', 'default_envelope_sender') ?: $to;
 $body = stream_get_contents(STDIN) ?: '';
 $site = Config::getVar('general', 'base_url');
+$host = parse_url($site, PHP_URL_HOST) ?: $site;
 
-Mail::raw("{$body}\n\n-- \nSent by the journal's server, {$site}\n", function (Message $message) use ($to, $from, $subject, $site) {
-    $message->to($to)->from($from)->subject("[{$site}] {$subject}");
-});
-Jps\say("Warning sent to {$to}: {$subject}");
+$email = (new Email())
+    ->from(new Address($from, "{$host} server"))
+    ->to($to)
+    ->subject("[{$host}] {$subject}")
+    ->text("{$body}\n\n-- \nSent by the journal's server, {$site}\n");
+try {
+    // Straight through the mail service OJS is set up with (OJS's own sending only logs a failure).
+    Mail::mailer()->getSymfonyTransport()->send($email);
+} catch (Throwable $error) {
+    Jps\fail("The mail service did not take the message to {$to}: {$error->getMessage()}\n"
+        . 'Check OJS_SMTP_SERVER, OJS_SMTP_PORT, OJS_SMTP_AUTH, OJS_SMTP_USERNAME, OJS_SMTP_PASSWORD and OJS_MAIL_FROM in .env, then ./ojs up.');
+}
+Jps\say("Sent to {$to} from {$from}: {$subject}");

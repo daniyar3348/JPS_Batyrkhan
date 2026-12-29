@@ -66,6 +66,10 @@ expect 200 "$journal/login" 'name="password"'
 expect 200 "$journal/user/register" 'name="email"'
 expect 200 "$journal/oai?verb=Identify" "<repositoryName>"
 
+echo "For search engines"
+expect 200 "$base/index/sitemap" "<sitemapindex"
+expect 200 "$journal/sitemap" "<loc>$journal/about</loc>"
+
 echo "Theme"
 # The journal's theme is active: its home page, its footer, its styles compiled into the stylesheet.
 expect 200 "$journal" 'class="jps_intro"'
@@ -102,6 +106,7 @@ if [[ $base == https://* ]]; then
     else
         ok "OJS is reachable only through HTTPS"
     fi
+    expect 200 "$base/robots.txt" "Sitemap: $base/index/sitemap"
 fi
 
 echo "E-mail"

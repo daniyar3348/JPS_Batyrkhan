@@ -110,6 +110,8 @@ function settingsFromEnvironment(): array
             'default_envelope_sender' => $from,
             'force_default_envelope_sender' => $from !== null ? 'On' : UNSET_KEY,
             'force_dmarc_compliant_from' => $from !== null ? 'On' : UNSET_KEY,
+            // Recipients see who wrote: "Jane Editor via Journal Name <no-reply@journal>".
+            'dmarc_compliant_from_displayname' => $from !== null ? '%n via %s' : UNSET_KEY,
         ],
     ];
 

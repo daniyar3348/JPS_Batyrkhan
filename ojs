@@ -28,6 +28,8 @@ Usage: ./ojs <command>
                         restore the latest backup into a separate copy and check it; the site is not touched
   upgrade <version>     back up, then move to another OJS release, e.g. 3_5_0-8 (a tag of pkpofficial/ojs)
   alert "<subject>"     e-mail a warning (text from standard input) to ALERT_EMAIL
+  test-mail <address>   send a test message through the journal's mail settings
+  launch-check          on the server: what is still missing before the journal opens
   status      show the containers and their health
   logs [svc]  follow the logs (all services, or ojs, db, scheduler, worker, caddy, mailpit)
   shell       open a shell in the OJS container
@@ -79,6 +81,94 @@ version_number() {
     local major minor patch build
     IFS='_-' read -r major minor patch build <<<"$1"
     printf '%d%03d%03d%03d' "$major" "$minor" "$patch" "$build"
+}
+
+# One line of ./ojs launch-check: ok, todo (before the journal opens) or later.
+line() { printf '  %-6s%s\n' "$1" "$2"; }
+
+# Hours since an RFC 3339 time (GNU date, as on the server).
+hours_since() { echo $((($(date +%s) - $(date -d "$1" +%s)) / 3600)); }
+
+# The server's part of ./ojs launch-check; the journal's part is jps-launch-check in the OJS container.
+launch_check() {
+    local host addresses own ip match issuer time where flag
+    echo "Address and HTTPS"
+    host=$(sed -E 's#^[a-z]+://([^/:]+).*#\1#' <<<"$OJS_BASE_URL")
+    if [[ $OJS_BASE_URL != https://* ]] || [[ $host == localhost ]] || [[ $host == *.example ]] || [[ $host =~ ^[0-9.]+$ ]]; then
+        line todo "the journal's address is $OJS_BASE_URL: run ./ojs init --server https://<domain> (or set OJS_BASE_URL in .env)"
+    else
+        line ok "the journal's address is $OJS_BASE_URL"
+    fi
+    if grep -qx caddy <<<"$(docker compose ps --status running --services)"; then
+        line ok "Caddy, which serves HTTPS, is running"
+    else
+        line todo "Caddy is not running: COMPOSE_FILE=compose.yaml:compose.production.yaml in .env, then ./ojs up"
+    fi
+    addresses=$(getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' || true)
+    own=" $(hostname -I 2>/dev/null | xargs || true) "
+    match=no
+    for ip in $addresses; do
+        if [[ $own == *" $ip "* ]]; then match=yes; fi
+    done
+    if [ -z "$addresses" ]; then
+        line todo "$host has no DNS record yet: an A record with this server's IP address, at the domain's registrar"
+    elif [ "$match" = yes ]; then
+        line ok "$host points to this server (${addresses% })"
+    else
+        line todo "$host points to ${addresses% }, but this server's addresses are$own- check the A record"
+    fi
+    if [[ $OJS_BASE_URL != https://* ]]; then
+        line todo "no HTTPS"
+    elif issuer=$(curl -sS -v -o /dev/null --max-time 20 "$OJS_BASE_URL/" 2>&1 | sed -n 's/^\*  *issuer: //p'); then
+        line ok "the certificate is trusted by browsers (issuer: ${issuer:-?})"
+    else
+        line todo "browsers do not trust the certificate yet; Caddy gets one from Let's Encrypt once DNS points here and ports 80 and 443 are open (./ojs logs caddy)"
+    fi
+
+    echo "Backups"
+    if [ -z "${BACKUP_OFFSITE_REPOSITORY:-}" ]; then
+        line todo "no off-site copy: BACKUP_OFFSITE_REPOSITORY and BACKUP_OFFSITE_* in .env (S3 storage at another company)"
+    fi
+    for where in local offsite; do
+        if [ "$where" = offsite ] && [ -z "${BACKUP_OFFSITE_REPOSITORY:-}" ]; then continue; fi
+        flag=()
+        if [ "$where" = offsite ]; then flag=(--offsite); fi
+        if time=$(docker compose run --rm -T backup latest-time "${flag[@]}" 2>/dev/null) &&
+            [ "$(hours_since "$time")" -lt 26 ]; then
+            line ok "the latest backup ($where) is from $(date -d "$time" "+%Y-%m-%d %H:%M")"
+        else
+            line todo "no $where backup in the last day: ./ojs backup"
+        fi
+    done
+    if ! command -v systemctl >/dev/null || ! systemctl cat jps-backup.timer >/dev/null 2>&1; then
+        line todo "no nightly schedule on this machine: deploy/setup-server.sh installs it"
+    elif systemctl is-enabled -q jps-backup.timer && systemctl is-enabled -q jps-restore-drill.timer; then
+        line ok "nightly backups and weekly restore drills are scheduled"
+        if [ -z "$(systemctl show -p ExecMainExitTimestamp --value jps-restore-drill.service)" ]; then
+            line todo "the restore drill has not run here yet: sudo systemctl start jps-restore-drill.service"
+        elif [ "$(systemctl show -p Result --value jps-restore-drill.service)" = success ]; then
+            line ok "the last restore drill passed"
+        else
+            line todo "the last restore drill failed: journalctl -u jps-restore-drill"
+        fi
+    else
+        line todo "the backup schedule is switched off: sudo systemctl enable --now jps-backup.timer jps-restore-drill.timer"
+    fi
+    if [ "$(id -u)" = 0 ] && command -v ufw >/dev/null; then
+        if grep -q 'Status: active' <<<"$(ufw status)"; then line ok "the firewall is on"; else line todo "the firewall is off: deploy/setup-server.sh"; fi
+    fi
+
+    docker compose exec -T -e OJS_ADMIN_USERNAME -e OJS_ADMIN_PASSWORD -e ALERT_EMAIL="${ALERT_EMAIL:-}" ojs jps-launch-check || true
+}
+
+# Mails standard input to ALERT_EMAIL through OJS's mail settings: through the running OJS container if
+# there is one, otherwise a short-lived one.
+send_alert() {
+    if [ -n "$(docker compose ps -q --status running ojs)" ]; then
+        docker compose exec -T -e ALERT_EMAIL="${ALERT_EMAIL:-}" ojs jps-alert "$1"
+    else
+        docker compose run --rm --no-deps -T -e ALERT_EMAIL="${ALERT_EMAIL:-}" ojs jps-alert "$1"
+    fi
 }
 
 backup_image() {
@@ -152,6 +242,8 @@ up)
     load_env
     # --remove-orphans: containers left from the other setup (with or without Caddy) are removed.
     docker compose up -d --build --remove-orphans
+    # The backup image is only run, never started with the rest, so up does not rebuild it by itself.
+    docker compose --profile tools build --quiet backup
     wait_healthy ojs
     # The background containers read the settings the OJS container has just written.
     docker compose restart scheduler worker >/dev/null
@@ -186,7 +278,7 @@ test)
     tests/smoke.sh
     # The workflow test creates people and an article, and needs Mailpit to read their mail: a test copy only.
     if grep -qx mailpit <<<"$(docker compose ps --status running --services)"; then
-        docker compose exec -T ojs php <tests/workflow.php
+        docker compose exec -T -e JPS_CROSSREF_SCHEMA ojs php <tests/workflow.php
     else
         echo "No Mailpit here, so this is the live site: the workflow test runs on a test copy only."
     fi
@@ -365,13 +457,31 @@ upgrade)
 alert)
     require_docker
     load_env
-    subject=${2:?Usage: ./ojs alert \"<subject>\" < message}
-    # Through the running OJS container if there is one, otherwise a short-lived one.
-    if [ -n "$(docker compose ps -q --status running ojs)" ]; then
-        docker compose exec -T -e ALERT_EMAIL="${ALERT_EMAIL:-}" ojs jps-alert "$subject"
-    else
-        docker compose run --rm --no-deps -T -e ALERT_EMAIL="${ALERT_EMAIL:-}" ojs jps-alert "$subject"
+    send_alert "${2:?Usage: ./ojs alert \"<subject>\" < message}"
+    ;;
+launch-check)
+    require_docker
+    load_env
+    wait_healthy ojs
+    report=$(mktemp)
+    trap 'rm -f "$report"' EXIT
+    launch_check | tee "$report"
+    todo=$(grep -c '^  todo' "$report" || true)
+    later=$(grep -c '^  later' "$report" || true)
+    echo
+    if [ "$todo" -gt 0 ]; then
+        echo "$todo thing(s) to do before the journal opens, and $later for later (each line says when)."
+        exit 1
     fi
+    echo "Ready to open. $later thing(s) left for later (each line says when)."
+    ;;
+test-mail)
+    require_docker
+    load_env
+    ALERT_EMAIL=${2:?Usage: ./ojs test-mail you@example.com}
+    printf '%s\n' "This is a test message from the journal's server. It went out through the mail service in" \
+        ".env (OJS_SMTP_*) from OJS_MAIL_FROM, as all of the journal's mail does. If it reached the inbox," \
+        "not the spam folder, the journal's mail works." | send_alert "Test message"
     ;;
 status)
     docker compose ps

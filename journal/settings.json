@@ -55,7 +55,7 @@
     "publicationFee": 100,
     "publicationFeeName": "Article Processing Charge",
 
-    "//doi": "DOIs for articles, made when an article reaches copyediting. Switched on at launch with the journal's Crossref prefix (stage 6).",
+    "//doi": "DOIs for articles, made when an article is accepted and reaches copyediting, and registered with Crossref (see \"crossref\" below). TODO at launch: doiPrefix is the prefix Crossref gives the journal (10.xxxxx); then set enableDois to true.",
     "enableDois": false,
     "doiPrefix": null,
     "enabledDoiTypes": ["publication"],
@@ -125,6 +125,18 @@
       "clientId": "",
       "terminalId": "",
       "clientSecret": { "fromEnvironment": "HALYK_EPAY_CLIENT_SECRET" }
+    }
+  },
+
+  "//crossref": "DOI registration with Crossref. OJS sends the journal's new DOIs to Crossref once a day (automaticDeposit), through the scheduler. depositorName and depositorEmail go into each deposit; Crossref writes to that address about problems. The Crossref account's username and password are not kept here: put them in .env as CROSSREF_USERNAME and CROSSREF_PASSWORD. testMode sends deposits to Crossref's test system, where they register nothing; switch it off after a test deposit has gone through.",
+  "crossref": {
+    "automaticDeposit": true,
+    "settings": {
+      "depositorName": "Editorial Office",
+      "depositorEmail": "editor@journal.example",
+      "username": { "fromEnvironment": "CROSSREF_USERNAME" },
+      "password": { "fromEnvironment": "CROSSREF_PASSWORD" },
+      "testMode": true
     }
   }
 }

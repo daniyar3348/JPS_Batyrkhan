@@ -82,6 +82,8 @@ services:
       OJS_MAIL_FROM: ${OJS_MAIL_FROM:-}
       # Read by ./ojs configure, which saves it in the payment plugin's settings.
       HALYK_EPAY_CLIENT_SECRET: ${HALYK_EPAY_CLIENT_SECRET:-}
+      CROSSREF_USERNAME: ${CROSSREF_USERNAME:-}
+      CROSSREF_PASSWORD: ${CROSSREF_PASSWORD:-}
       # Where ./ojs alert sends warnings, such as a failed backup.
       ALERT_EMAIL: ${ALERT_EMAIL:-}
     volumes:

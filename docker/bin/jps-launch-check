@@ -1,0 +1,150 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * The journal's part of ./ojs launch-check: what is still missing in the journal itself, its mail settings,
+ * DOIs, payments and accounts before the journal opens. Prints one line per check:
+ *   ok     done
+ *   todo   needed before the journal opens to authors
+ *   later  needed later, not to open: each line says when (first accepted article, first issue, ...)
+ *
+ * Reads OJS_ADMIN_USERNAME and OJS_ADMIN_PASSWORD from the environment (./ojs launch-check passes them).
+ */
+
+declare(strict_types=1);
+
+require '/usr/local/lib/jps/jps.php';
+
+use APP\facades\Repo;
+use APP\plugins\paymethod\halykEpay\HalykEpayPlugin;
+use PKP\config\Config;
+use PKP\context\Context;
+use PKP\plugins\PluginRegistry;
+
+use function Jps\settings;
+use function Jps\start;
+
+function line(string $status, string $text): void
+{
+    echo '  ' . str_pad($status, 6) . "{$text}\n";
+}
+
+/** Strings in settings.json that are still the working values. */
+function workingValues(array $block, string $prefix = ''): array
+{
+    $found = [];
+    foreach ($block as $key => $value) {
+        if (is_array($value)) {
+            $found = array_merge($found, workingValues($value, "{$prefix}{$key}."));
+        } elseif (is_string($value) && preg_match('/working title|journal\.example|Work\. Title/i', $value)) {
+            $found[] = $prefix . $key;
+        }
+    }
+    return $found;
+}
+
+/** The TXT records of a DNS name, or null when the lookup itself fails. */
+function txtRecords(string $name): ?array
+{
+    $records = @dns_get_record($name, DNS_TXT);
+    return $records === false ? null : array_map(fn ($record) => $record['txt'] ?? '', $records);
+}
+
+$journal = start();
+$journalId = $journal->getId();
+$settings = settings();
+
+echo "The journal\n";
+$working = workingValues(['journal' => $settings['journal'] ?? [], 'crossref' => $settings['crossref'] ?? []]);
+if ($working) {
+    line('todo', 'still working values in journal/settings.json: ' . implode(', ', $working) . '; then ./ojs configure');
+} else {
+    line('ok', "name, publisher and addresses are the journal's own: {$journal->getLocalizedName()}");
+}
+if ($journal->getData('onlineIssn')) {
+    line('ok', "ISSN {$journal->getData('onlineIssn')}");
+} else {
+    line('later', 'no ISSN yet: after two issues of at least 5 articles, apply at portal.issn.org (docs/LAUNCH.md), then onlineIssn in journal/settings.json');
+}
+
+echo "Mail\n";
+$server = (string) Config::getVar('email', 'smtp_server');
+if (Config::getVar('email', 'default') !== 'smtp' || $server === '' || $server === 'mailpit') {
+    line('todo', "mail does not go to a mail service (now: {$server}): OJS_SMTP_SERVER and the rest of OJS_SMTP_* in .env");
+} elseif (!in_array(Config::getVar('email', 'smtp_auth'), ['tls', 'ssl'], true) || !Config::getVar('email', 'smtp_username')) {
+    line('todo', "mail goes to {$server} without an encrypted sign-in: OJS_SMTP_AUTH (tls or ssl), OJS_SMTP_USERNAME, OJS_SMTP_PASSWORD");
+} else {
+    line('ok', "mail goes through {$server}:" . Config::getVar('email', 'smtp_port') . ' with a sign-in; try it: ./ojs test-mail you@example.com');
+}
+$from = (string) Config::getVar('email', 'default_envelope_sender');
+$fromDomain = strtolower(substr(strrchr($from, '@') ?: '', 1));
+if ($fromDomain === '' || str_ends_with($fromDomain, '.example')) {
+    line('todo', "mail is sent from {$from}: OJS_MAIL_FROM in .env, an address on the journal's domain");
+} else {
+    line('ok', "mail is sent from {$from}");
+    $spf = txtRecords($fromDomain);
+    $dmarc = txtRecords("_dmarc.{$fromDomain}");
+    if ($spf === null || $dmarc === null) {
+        line('todo', "could not look up the DNS records of {$fromDomain} from here; check SPF and DMARC with the mail service");
+    } else {
+        $hasSpf = (bool) preg_grep('/^v=spf1\b/i', $spf);
+        $hasDmarc = (bool) preg_grep('/^v=DMARC1\b/i', $dmarc);
+        line($hasSpf ? 'ok' : 'todo', $hasSpf ? "{$fromDomain} has an SPF record" : "{$fromDomain} has no SPF record (TXT \"v=spf1 ...\" from the mail service): without it mail lands in spam");
+        line($hasDmarc ? 'ok' : 'todo', $hasDmarc ? "{$fromDomain} has a DMARC record" : "_dmarc.{$fromDomain} has no DMARC record (TXT \"v=DMARC1; p=none; ...\")");
+        line('later', "DKIM cannot be checked from here: make sure the mail service's DKIM record for {$fromDomain} is in DNS");
+    }
+}
+$alert = (string) getenv('ALERT_EMAIL');
+if ($alert === '' || str_ends_with($alert, '.example')) {
+    line('todo', 'no address for warnings about failed backups: ALERT_EMAIL in .env');
+} else {
+    line('ok', "warnings go to {$alert}");
+}
+
+echo "DOIs\n";
+$crossref = PluginRegistry::loadPlugin('generic', 'crossref', $journalId);
+if (!$journal->getData(Context::SETTING_ENABLE_DOIS) || !$journal->getData(Context::SETTING_DOI_PREFIX)) {
+    line('later', 'DOIs are off: join Crossref, then doiPrefix and enableDois in journal/settings.json (before the first issue)');
+} else {
+    line('ok', 'DOIs are on, prefix ' . $journal->getData(Context::SETTING_DOI_PREFIX));
+    if (!$crossref || $journal->getData(Context::SETTING_CONFIGURED_REGISTRATION_AGENCY) !== $crossref->getName()) {
+        line('todo', 'Crossref is not the DOI registration agency: ./ojs configure');
+    } elseif (!$crossref->getSetting($journalId, 'username') || !$crossref->getSetting($journalId, 'password')) {
+        line('later', 'no Crossref account: CROSSREF_USERNAME and CROSSREF_PASSWORD in .env, then ./ojs configure');
+    } elseif ($crossref->getSetting($journalId, 'testMode')) {
+        line('later', "DOIs go to Crossref's test system: after a test deposit, testMode false in journal/settings.json (\"crossref\")");
+    } else {
+        line('ok', 'DOIs are registered with Crossref' . ($journal->getData(Context::SETTING_DOI_AUTOMATIC_DEPOSIT) ? ', once a day by themselves' : ''));
+    }
+}
+
+echo "Payments\n";
+$payment = PluginRegistry::loadCategory('paymethod')[HalykEpayPlugin::NAME] ?? null;
+if (!$journal->getData('paymentsEnabled') || !$payment || $journal->getData('paymentPluginName') !== HalykEpayPlugin::NAME) {
+    line('todo', 'card payments are not set up: ./ojs configure');
+} elseif ($payment->getSetting($journalId, 'testMode')) {
+    line('later', "card payments use Halyk's test service: once the contract is signed, clientId and terminalId in journal/settings.json, HALYK_EPAY_CLIENT_SECRET in .env, testMode false (before the first article is accepted)");
+} elseif (!$payment->isConfigured($journal)) {
+    line('todo', 'card payments are switched to the live service but not fully set up: clientId, terminalId, HALYK_EPAY_CLIENT_SECRET');
+} else {
+    line('ok', 'card payments go to the live Halyk ePay terminal ' . $payment->getSetting($journalId, 'terminalId'));
+}
+
+echo "Accounts\n";
+$testAccounts = [];
+foreach (Repo::user()->getCollector()->filterByContextIds([$journalId])->getMany() as $user) {
+    if (!$user->getDisabled() && preg_match('/@(demo|test)\.example$/', $user->getEmail())) {
+        $testAccounts[] = $user->getUsername();
+    }
+}
+if ($testAccounts) {
+    line('todo', 'test accounts can still sign in: ' . implode(', ', $testAccounts) . ' (disable them under Users & Roles)');
+} else {
+    line('ok', 'no test accounts can sign in');
+}
+$admin = Repo::user()->getByUsername((string) getenv('OJS_ADMIN_USERNAME'), true);
+if ($admin && password_verify((string) getenv('OJS_ADMIN_PASSWORD'), $admin->getPassword())) {
+    line('todo', "the administrator {$admin->getUsername()} still has the first password, which is written in .env: change it in the profile");
+} else {
+    line('ok', "the administrator's password is no longer the one in .env");
+}

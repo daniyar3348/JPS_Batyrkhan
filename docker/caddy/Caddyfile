@@ -20,5 +20,18 @@
 		-X-Powered-By
 	}
 
-	reverse_proxy ojs:80
+	# OJS's own robots.txt, plus where its sitemap is, for search engines and Google Scholar.
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond <<TXT
+			User-agent: *
+			Disallow: /cache/
+
+			Sitemap: {$OJS_BASE_URL}/index/sitemap
+			TXT 200
+	}
+
+	handle {
+		reverse_proxy ojs:80
+	}
 }

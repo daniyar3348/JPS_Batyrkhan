@@ -3,7 +3,9 @@
 /**
  * Runs one article through the journal's whole workflow, the way people do it on the site: the author
  * submits, the editor sends it to review and accepts it with a request for the publication fee, OJS refuses
- * to publish it until the fee is paid, and then publishes it.
+ * to publish it until the fee is paid, and then publishes it with a PDF and a DOI. The published article must
+ * carry what Google Scholar and other indexes read, and its Crossref deposit must be valid by Crossref's own
+ * schema.
  *
  * Every step of the author and the editor goes through OJS's web API with their own sign-in. Only what has
  * no API (test accounts, an issue) is set up through OJS's own classes.
@@ -13,6 +15,10 @@
  * the bank confirms for this order, amount, currency and terminal counts. With JPS_CARD_PAYMENT=1 the
  * author pays on the bank's real test page instead (./ojs test-card, which drives a browser): the fee is
  * then charged in tenge, the only currency the bank's test terminal takes.
+ *
+ * DOIs are made with Crossref's test prefix 10.5555 for the duration of the test, whatever the journal's own
+ * prefix, and nothing is sent to Crossref. OJS checks the deposit against Crossref's schema, which it downloads
+ * from crossref.org; without that network access the check is skipped, unless JPS_CROSSREF_SCHEMA=required.
  *
  * The test removes everything it made at the end.
  *
@@ -30,6 +36,7 @@ use APP\plugins\paymethod\halykEpay\HalykEpayBank;
 use APP\plugins\paymethod\halykEpay\HalykEpayPlugin;
 use GuzzleHttp\Client;
 use GuzzleHttp\Cookie\CookieJar;
+use PKP\context\Context;
 use PKP\core\Core;
 use PKP\db\DAORegistry;
 use PKP\decision\Decision;
@@ -185,6 +192,38 @@ final class StandInBank extends HalykEpayBank
     }
 }
 
+/** The content of the <meta name="$name"> tags on a page. */
+function metaTags(string $html, string $name): array
+{
+    preg_match_all('/<meta name="' . preg_quote($name, '/') . '" content="([^"]*)"/', $html, $m);
+    return array_map(fn ($value) => html_entity_decode($value, ENT_QUOTES | ENT_HTML5), $m[1]);
+}
+
+/** A one-page PDF, the article's full text. */
+function articlePdf(string $title): string
+{
+    $text = 'BT /F1 14 Tf 24 70 Td (' . addcslashes($title, '()\\') . ') Tj ET';
+    $objects = [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+        '<< /Length ' . strlen($text) . " >>\nstream\n{$text}\nendstream",
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ];
+    $pdf = "%PDF-1.4\n";
+    $offsets = [];
+    foreach ($objects as $i => $object) {
+        $offsets[] = strlen($pdf);
+        $pdf .= ($i + 1) . " 0 obj\n{$object}\nendobj\n";
+    }
+    $xref = strlen($pdf);
+    $pdf .= 'xref' . "\n0 " . (count($objects) + 1) . "\n0000000000 65535 f \n";
+    foreach ($offsets as $offset) {
+        $pdf .= sprintf("%010d 00000 n \n", $offset);
+    }
+    return $pdf . 'trailer' . "\n<< /Size " . (count($objects) + 1) . " /Root 1 0 R >>\nstartxref\n{$xref}\n%%EOF\n";
+}
+
 /** Waits for an e-mail to $to whose subject contains $subject, sent after $since. */
 function mailArrived(string $to, string $subject, string $since): bool
 {
@@ -219,10 +258,20 @@ $author = ensureUser($journal, 'e2e-author', $password, 'e2e-author@test.example
 $editor = ensureUser($journal, 'e2e-editor', $password, 'e2e-editor@test.example', 'Test', 'Editor', ['JE']);
 
 $plugin = PluginRegistry::loadCategory('paymethod')[HalykEpayPlugin::NAME] ?? null;
-$saved = ['currency' => $journal->getData('currency')];
-if ($byCard) {
-    $journal = app()->get('context')->edit($journal, ['currency' => 'KZT'], $request);
+
+// Journal settings the test changes for its duration: DOIs with the test prefix, never deposited, and with
+// ./ojs test-card the currency the bank's test terminal takes.
+const TEST_DOI_PREFIX = '10.5555';
+$testSettings = [
+    Context::SETTING_ENABLE_DOIS => true,
+    Context::SETTING_DOI_PREFIX => TEST_DOI_PREFIX,
+    Context::SETTING_DOI_AUTOMATIC_DEPOSIT => false,
+] + ($byCard ? ['currency' => 'KZT'] : []);
+$saved = [];
+foreach ($testSettings as $key => $value) {
+    $saved[$key] = $journal->getData($key);
 }
+$journal = app()->get('context')->edit($journal, $testSettings, $request);
 
 try {
     $fee = (float) $journal->getData('publicationFee');
@@ -295,6 +344,9 @@ try {
 
     [, $submission] = $e->api('GET', "submissions/{$submissionId}");
     $test->check($submission['stageId'] === WORKFLOW_STAGE_ID_EDITING, 'the article moves to copyediting');
+    [, $publication] = $e->api('GET', "submissions/{$submissionId}/publications/{$publicationId}");
+    $doi = $publication['doiObject']['doi'] ?? '';
+    $test->check(str_starts_with($doi, TEST_DOI_PREFIX . '/'), "it gets a DOI ({$doi})", $publication['doiObject'] ?? null);
 
     echo "Author's mail\n";
     $test->check(mailArrived('e2e-author@test.example', 'Payment Request', $since), 'the author gets the payment request by e-mail');
@@ -319,6 +371,20 @@ try {
 
     [$status, $body] = $e->api('PUT', "submissions/{$submissionId}/publications/{$publicationId}", ['issueId' => $created['issue']]);
     $test->require($status === 200, 'the editor places the article in an issue', $body);
+
+    // The full text as a PDF galley. Galleys have no API; their file is uploaded like any other.
+    $galleyId = Repo::galley()->add(Repo::galley()->newDataObject([
+        'publicationId' => $publicationId, 'label' => 'PDF', 'locale' => 'en', 'seq' => 0,
+    ]));
+    [$status, $file] = $e->api('POST', "submissions/{$submissionId}/files", multipart: [
+        ['name' => 'file', 'contents' => articlePdf($title), 'filename' => 'article.pdf'],
+        ['name' => 'fileStage', 'contents' => (string) SubmissionFile::SUBMISSION_FILE_PROOF],
+        ['name' => 'assocType', 'contents' => (string) Application::ASSOC_TYPE_REPRESENTATION],
+        ['name' => 'assocId', 'contents' => (string) $galleyId],
+        ['name' => 'genreId', 'contents' => (string) DAORegistry::getDAO('GenreDAO')->getByKey('SUBMISSION', $journal->getId())->getId()],
+    ]);
+    $test->require($status === 200, 'the editor uploads the PDF of the article', $file);
+    Repo::galley()->edit(Repo::galley()->get($galleyId), ['submissionFileId' => $file['id']]);
 
     [$status, $body] = $e->api('PUT', "submissions/{$submissionId}/publications/{$publicationId}/publish");
     $test->check(
@@ -397,8 +463,52 @@ try {
     [$status, $body] = $e->api('PUT', "submissions/{$submissionId}/publications/{$publicationId}/publish");
     $test->require($status === 200 && ($body['status'] ?? null) === PKPSubmission::STATUS_PUBLISHED, 'then OJS publishes it', [$status, $body]);
 
-    [$status, $html] = (new Session($host, $path))->page("/index.php/{$path}/article/view/{$submissionId}");
+    $visitor = new Session($host, $path);
+    [$status, $html] = $visitor->page("/index.php/{$path}/article/view/{$submissionId}");
     $test->check($status === 200 && str_contains($html, $title), 'a visitor can read the article');
+    $test->check(str_contains($html, "https://doi.org/{$doi}"), 'the article page shows its DOI as a link');
+
+    // --- 6. What indexes read ------------------------------------------------------------------------
+    echo "Indexing\n";
+    $test->check(metaTags($html, 'citation_title') === [$title], 'Google Scholar tags: title');
+    $test->check(metaTags($html, 'citation_author') === ['Test Author'], 'Google Scholar tags: author', metaTags($html, 'citation_author'));
+    $test->check(metaTags($html, 'citation_journal_title') === [$journal->getLocalizedName()], 'Google Scholar tags: journal');
+    $test->check(metaTags($html, 'citation_doi') === [$doi], 'Google Scholar tags: DOI');
+    $test->check(count(metaTags($html, 'citation_date')) === 1, 'Google Scholar tags: date');
+    $pdfUrls = metaTags($html, 'citation_pdf_url');
+    $test->check(count($pdfUrls) === 1, 'Google Scholar tags: link to the PDF');
+    if ($pdfUrls) {
+        $url = parse_url($pdfUrls[0]);
+        [$status, $pdf] = $visitor->page(($url['path'] ?? '') . (isset($url['query']) ? "?{$url['query']}" : ''));
+        $test->check($status === 200 && str_starts_with($pdf, '%PDF-'), 'the PDF link gives the PDF', [$status, substr($pdf, 0, 60)]);
+    }
+    $test->check(metaTags($html, 'DC.Title') === [$title] && metaTags($html, 'DC.Identifier.DOI') === [$doi], 'Dublin Core tags: title and DOI');
+
+    // --- 7. The Crossref deposit -----------------------------------------------------------------------
+    echo "Crossref\n";
+    PluginRegistry::loadPlugin('generic', 'crossref', $journal->getId());
+    $crossref = PluginRegistry::getPlugin('importexport', 'CrossrefExportPlugin');
+    $test->require($crossref !== null, "OJS's Crossref plugin is there");
+    // OJS checks the deposit against the schema on crossref.org. Without access to it, the check is skipped
+    // up front, rather than left to fail inside OJS with a page of warnings.
+    $schemaUrl = 'https://www.crossref.org/schemas/crossref5.4.0.xsd';
+    $required = getenv('JPS_CROSSREF_SCHEMA') === 'required';
+    $reachable = $required || @file_get_contents($schemaUrl, false, stream_context_create(['http' => ['timeout' => 15]]), 0, 100) !== false;
+    $schemaErrors = [];
+    $deposit = $crossref->exportXML([Repo::submission()->get($submissionId)], 'article=>crossref-xml', $journal, !$reachable, $schemaErrors);
+    if ($file = getenv('JPS_CROSSREF_XML')) {
+        file_put_contents($file, $deposit);
+    }
+    $test->check(str_contains($deposit, "<doi>{$doi}</doi>"), 'the deposit has the DOI');
+    $test->check(str_contains($deposit, '<resource>' . htmlspecialchars($request->url($path, 'article', 'view', [$submissionId]), ENT_XML1) . '</resource>'), 'the DOI leads to the article page');
+    $test->check(str_contains($deposit, htmlspecialchars($title, ENT_XML1)), 'the deposit has the title');
+    $test->check(str_contains($deposit, 'application/pdf'), 'the deposit links the PDF (for Similarity Check and text mining)');
+    if ($reachable) {
+        $messages = array_map(fn ($error) => trim($error->message), $schemaErrors);
+        $test->check(!$messages, "the deposit is valid by Crossref's schema (5.4.0)", array_slice($messages, 0, 5));
+    } else {
+        echo "  skip  the deposit is valid by Crossref's schema: no access to crossref.org from here (CI checks it)\n";
+    }
 } catch (Throwable $error) {
     echo "  {$error->getMessage()}\n";
     if (!$error instanceof RuntimeException) {
@@ -419,9 +529,7 @@ try {
         Repo::issue()->delete($issue);
     }
     $journal = app()->get('context')->get($journal->getId());
-    if ($journal->getData('currency') !== $saved['currency']) {
-        app()->get('context')->edit($journal, ['currency' => $saved['currency']], $request);
-    }
+    app()->get('context')->edit($journal, $saved, $request);
     foreach ([$author, $editor] as $user) {
         $user = Repo::user()->get($user->getId(), true);
         $user->setDisabled(true);

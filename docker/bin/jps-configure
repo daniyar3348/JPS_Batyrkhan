@@ -3,7 +3,8 @@
 
 /**
  * Applies journal/settings.json and the texts in journal/texts/ to the journal, through OJS's own services
- * and with OJS's own validation: the journal's settings, its sections, its theme and its payment method.
+ * and with OJS's own validation: the journal's settings, its sections, its theme, its payment method and
+ * DOI registration with Crossref.
  * Settings missing from the file are left as they are; sections missing from the file are reported, never
  * deleted. Running it again changes nothing.
  *
@@ -19,8 +20,12 @@ use APP\facades\Repo;
 use APP\journal\Journal;
 use APP\section\Section;
 use APP\template\TemplateManager;
+use PKP\context\Context;
 use PKP\db\DAORegistry;
+use PKP\doi\RegistrationAgencySettings;
+use PKP\plugins\GenericPlugin;
 use PKP\plugins\PaymethodPlugin;
+use PKP\plugins\Plugin;
 use PKP\plugins\PluginRegistry;
 use PKP\plugins\ThemePlugin;
 use PKP\services\interfaces\EntityWriteInterface;
@@ -49,9 +54,11 @@ foreach (array_keys($texts) as $key) {
 
 $changes = array_merge(
     applyJournalSettings($journal, $journalSettings + $texts, $dryRun),
+    applySite($journal, $journalSettings, $dryRun),
     applySections($journal, $settings['sections'] ?? [], $dryRun),
     applyTheme($journal, $settings['theme'] ?? [], $dryRun),
     applyPayments($journal, $settings['payments'] ?? [], $dryRun),
+    applyCrossref($journal, $settings['crossref'] ?? [], $dryRun),
 );
 
 if (!$changes) {
@@ -140,6 +147,38 @@ function applyJournalSettings(Journal $journal, array $wanted, bool $dryRun): ar
         $contextService->edit($journal, $params, \APP\core\Application::get()->getRequest());
     }
     return $changes;
+}
+
+/**
+ * The site around the journal. With one journal, the site's name and contact are the journal's: OJS shows
+ * them on its administration pages and in the sender of the journal's mail ("Jane Editor via <name>"), and
+ * the site's address leads to the journal.
+ *
+ * @return string[] what changed
+ */
+function applySite(Journal $journal, array $journalSettings, bool $dryRun): array
+{
+    $request = \APP\core\Application::get()->getRequest();
+    $site = $request->getSite();
+    $params = [];
+    if ((int) $site->getData('redirectContextId') !== $journal->getId()) {
+        $params['redirectContextId'] = $journal->getId();
+    }
+    foreach (['title' => 'name', 'contactName' => 'contactName', 'contactEmail' => 'contactEmail'] as $key => $from) {
+        $value = $journalSettings[$from] ?? null;
+        if (is_string($value) && $site->getData($key, LOCALE) !== $value) {
+            $params[$key] = [LOCALE => $value];
+        }
+    }
+    if ($params && !$dryRun) {
+        $siteService = app()->get('site');
+        $errors = $siteService->validate($params, [LOCALE], LOCALE);
+        if ($errors) {
+            fail("OJS does not accept these site settings:\n" . json_encode($errors, JSON_PRETTY_PRINT));
+        }
+        $siteService->edit($site, $params, $request);
+    }
+    return array_map(fn ($key) => "site setting {$key}", array_keys($params));
 }
 
 /** @return string[] what changed */
@@ -309,31 +348,7 @@ function applyPayments(Journal $journal, array $wanted, bool $dryRun): array
     }
     $known = defined($plugin::class . '::SETTINGS') ? $plugin::SETTINGS : [];
 
-    foreach ($wanted['settings'] ?? [] as $setting => $value) {
-        if (!in_array($setting, $known, true)) {
-            fail("The payment plugin has no setting \"{$setting}\". It has: " . implode(', ', $known) . '.');
-        }
-        $source = '';
-        if (is_array($value)) {
-            $variable = $value['fromEnvironment'] ?? fail("The payment setting {$setting} must be a value or {\"fromEnvironment\": \"NAME\"}.");
-            $value = getenv($variable) ?: null;
-            if ($value === null) {
-                continue;
-            }
-            $source = " (from {$variable})";
-        }
-        if ($value !== null && !is_bool($value) && !is_string($value)) {
-            fail("The payment setting {$setting} must be text, true or false.");
-        }
-        $current = $plugin->getSetting($journalId, $setting);
-        $same = is_bool($value) ? (bool) $current === $value : (string) $current === (string) $value;
-        if (!$same) {
-            $changes[] = "payment setting {$setting}{$source}";
-            if (!$dryRun) {
-                $plugin->updateSetting($journalId, $setting, is_bool($value) ? $value : (string) $value, is_bool($value) ? 'bool' : 'string');
-            }
-        }
-    }
+    $changes = array_merge($changes, applyPluginSettings($plugin, $journalId, $wanted['settings'] ?? [], $known, 'payment', $dryRun));
 
     if ($journal->getData('paymentPluginName') !== $plugin->getName()) {
         $changes[] = "journal payment method: {$plugin->getName()}";
@@ -343,6 +358,98 @@ function applyPayments(Journal $journal, array $wanted, bool $dryRun): array
     }
     if (!$dryRun && !$plugin->isConfigured(app()->get('context')->get($journalId))) {
         say("Warning: the payment plugin {$name} is not fully set up yet, so the publication fee cannot be requested.");
+    }
+    return $changes;
+}
+
+/**
+ * DOI registration with Crossref through OJS's own Crossref plugin: the plugin switched on for the journal,
+ * its settings (secrets from .env, as for payments), and Crossref chosen as the journal's DOI registration
+ * agency, with or without OJS's daily automatic deposit.
+ *
+ * @return string[] what changed
+ */
+function applyCrossref(Journal $journal, array $wanted, bool $dryRun): array
+{
+    if (!$wanted) {
+        return [];
+    }
+    $journalId = $journal->getId();
+    $plugin = PluginRegistry::loadPlugin('generic', 'crossref', $journalId);
+    if (!$plugin instanceof GenericPlugin || !method_exists($plugin, 'getSettingsObject')) {
+        fail('OJS cannot load its Crossref plugin; see the OJS log (./ojs logs ojs).');
+    }
+    $changes = [];
+    if (!$plugin->getEnabled($journalId)) {
+        $changes[] = 'plugin crossref: switched on';
+        if (!$dryRun) {
+            $plugin->updateSetting($journalId, 'enabled', true, 'bool');
+        }
+    }
+    $agencySettings = $plugin->getSettingsObject(); /** @var RegistrationAgencySettings $agencySettings */
+    $known = array_keys((array) $agencySettings->getSchema()->properties);
+    $changes = array_merge($changes, applyPluginSettings($plugin, $journalId, $wanted['settings'] ?? [], $known, 'Crossref', $dryRun));
+
+    $params = [];
+    if ($journal->getData(Context::SETTING_CONFIGURED_REGISTRATION_AGENCY) !== $plugin->getName()) {
+        $params[Context::SETTING_CONFIGURED_REGISTRATION_AGENCY] = $plugin->getName();
+    }
+    $automatic = (bool) ($wanted['automaticDeposit'] ?? false);
+    if ((bool) $journal->getData(Context::SETTING_DOI_AUTOMATIC_DEPOSIT) !== $automatic) {
+        $params[Context::SETTING_DOI_AUTOMATIC_DEPOSIT] = $automatic;
+    }
+    foreach (array_keys($params) as $key) {
+        $changes[] = "journal setting {$key}";
+    }
+    if ($params && !$dryRun) {
+        editJournal($journalId, $params);
+    }
+
+    if (!$dryRun && $journal->getData(Context::SETTING_ENABLE_DOIS)) {
+        foreach (['username', 'password'] as $setting) {
+            if ((string) $plugin->getSetting($journalId, $setting) === '') {
+                say("Warning: DOIs are on, but Crossref's {$setting} is not set, so OJS cannot register them (CROSSREF_" . strtoupper($setting) . ' in .env).');
+            }
+        }
+    }
+    return $changes;
+}
+
+/**
+ * A plugin's settings for the journal. A setting given as {"fromEnvironment": "NAME"} is read from that
+ * variable in .env; when the variable is empty the setting is left as it is (it may have been entered in OJS).
+ *
+ * @param string[] $known the plugin's settings
+ *
+ * @return string[] what changed
+ */
+function applyPluginSettings(Plugin $plugin, int $journalId, array $wanted, array $known, string $what, bool $dryRun): array
+{
+    $changes = [];
+    foreach ($wanted as $setting => $value) {
+        if (!in_array($setting, $known, true)) {
+            fail("The {$what} plugin has no setting \"{$setting}\". It has: " . implode(', ', $known) . '.');
+        }
+        $source = '';
+        if (is_array($value)) {
+            $variable = $value['fromEnvironment'] ?? fail("The {$what} setting {$setting} must be a value or {\"fromEnvironment\": \"NAME\"}.");
+            $value = getenv($variable) ?: null;
+            if ($value === null) {
+                continue;
+            }
+            $source = " (from {$variable})";
+        }
+        if (!is_bool($value) && !is_string($value)) {
+            fail("The {$what} setting {$setting} must be text, true or false.");
+        }
+        $current = $plugin->getSetting($journalId, $setting);
+        $same = is_bool($value) ? (bool) $current === $value : (string) $current === (string) $value;
+        if (!$same) {
+            $changes[] = "{$what} setting {$setting}{$source}";
+            if (!$dryRun) {
+                $plugin->updateSetting($journalId, $setting, is_bool($value) ? $value : (string) $value, is_bool($value) ? 'bool' : 'string');
+            }
+        }
     }
     return $changes;
 }

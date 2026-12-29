@@ -124,6 +124,14 @@ cmd_latest_id() {
         grep . || fail "No backups in the $where repository."
 }
 
+cmd_latest_time() {
+    local where=local
+    [ "${1:-}" = --offsite ] && where=offsite
+    ensure_repo "$where"
+    r "$where" snapshots --host jps --json latest 2>/dev/null | grep -o '"time":"[^"]*"' | head -n 1 | cut -d'"' -f4 |
+        grep . || fail "No backups in the $where repository."
+}
+
 cmd_restore() {
     local where=local
     if [ "${1:-}" = --offsite ]; then
@@ -179,7 +187,8 @@ case "$command" in
 backup) cmd_backup "$@" ;;
 snapshots) cmd_snapshots ;;
 latest-id) cmd_latest_id "$@" ;;
+latest-time) cmd_latest_time "$@" ;;
 restore) cmd_restore "$@" ;;
 verify) cmd_verify ;;
-*) fail "Usage: jps-backup backup [tag] | snapshots | latest-id [--offsite] | restore [--offsite] [snapshot] | verify" ;;
+*) fail "Usage: jps-backup backup [tag] | snapshots | latest-id [--offsite] | latest-time [--offsite] | restore [--offsite] [snapshot] | verify" ;;
 esac

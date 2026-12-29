@@ -25,6 +25,7 @@ jobs:
       - name: PHP syntax
         run: |
           for file in docker/bin/jps-config.php docker/bin/jps-configure docker/bin/jps-demo-users docker/bin/jps-alert \
+            docker/bin/jps-launch-check \
             docker/lib/jps.php docker/plugins/themes/jpsTheme/JpsThemePlugin.php \
             docker/plugins/paymethod/halykEpay/HalykEpayPlugin.php docker/plugins/paymethod/halykEpay/HalykEpayBank.php \
             tests/workflow.php; do
@@ -63,6 +64,9 @@ jobs:
       - name: Install OJS, create the journal and apply its settings
         run: ./ojs install
       - name: Check the site and run an article through the workflow
+        # Here OJS can download Crossref's schema, so the DOI deposit is always checked against it.
+        env:
+          JPS_CROSSREF_SCHEMA: required
         run: ./ojs test
       - name: A second install and configure change nothing
         run: |
@@ -112,6 +116,21 @@ jobs:
           sudo systemctl start jps-backup.service
           sudo systemctl start jps-restore-drill.service
           sudo journalctl -u jps-backup -u jps-restore-drill --no-pager | tail -n 30
+      - name: Test mail through the journal's mail settings
+        run: |
+          ./ojs test-mail someone@test.example
+          sleep 2
+          curl -s 'http://127.0.0.1:8025/api/v1/search?query=subject:%22Test%20message%22' | grep -q someone@test.example
+      - name: The launch check finds what a test server lacks, and what it has
+        run: |
+          if sudo ./ojs launch-check | tee launch.log; then exit 1; fi
+          for found in "the journal's address is https://localhost: run" "browsers do not trust the certificate" \
+            "the latest backup (local) is from" "nightly backups and weekly restore drills are scheduled" \
+            "the last restore drill passed" "the firewall is on" "still working values in journal/settings.json" \
+            "DOIs are off" "card payments use Halyk's test service" "no test accounts can sign in" \
+            "the administrator admin still has the first password"; do
+            grep -qF "$found" launch.log || { echo "Not in the launch check: $found"; exit 1; }
+          done
       - name: Firewall, time zone and schedule
         run: |
           sudo ufw status | tee ufw.log
