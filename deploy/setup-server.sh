@@ -108,9 +108,15 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
 EOF
-    sshd -t
-    systemctl try-reload-or-restart ssh.service
-    note "Password sign-in is off; SSH keys only."
+    # sshd checks its settings only with this directory, which exists once the SSH service has run.
+    install -d -m 0755 /run/sshd
+    if sshd -t; then
+        systemctl try-reload-or-restart ssh.service
+        note "Password sign-in is off; SSH keys only."
+    else
+        rm -f /etc/ssh/sshd_config.d/50-jps.conf
+        note "sshd did not accept the change, so SSH is left as it was."
+    fi
 else
     note "No SSH key is set up, so password sign-in stays on. Add your key, then run this again."
 fi

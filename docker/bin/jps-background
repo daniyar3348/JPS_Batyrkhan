@@ -11,6 +11,12 @@ until [ -f "$conf" ] && grep -q '^installed = On' "$conf"; do
 done
 
 cd /var/www/html
+# The installer marks OJS installed before it has finished filling the database; until then OJS's own tools
+# stop with an error. Wait until they start.
+until php lib/pkp/tools/scheduler.php list >/dev/null 2>&1; do
+    sleep 10
+done
+
 case "${1:-}" in
 scheduler)
     # Runs "scheduler.php run" at the start of every minute.
