@@ -37,6 +37,8 @@ docker run -d --name "$s3" -p 9000:7070 versity/versitygw:v1.12.0 \
 export BACKUP_DIR=$local_backups
 export BACKUP_OFFSITE_REPOSITORY=s3:http://host.docker.internal:9000/jps-test-backups
 export BACKUP_OFFSITE_ACCESS_KEY=test-access BACKUP_OFFSITE_SECRET_KEY=test-secret-key BACKUP_OFFSITE_REGION=us-east-1
+# Mailpit catches the warning whatever the address.
+export ALERT_EMAIL=${ALERT_EMAIL:-alerts@test.example}
 
 failures=0
 step() { echo "== $*"; }

@@ -51,12 +51,14 @@ r() {
 }
 
 # Creates the repository on first use. The off-site one gets the local one's chunking, so copies share data.
+# Opens the repository, or says why it cannot be opened; with "create", a missing one is created.
 ensure_repo() {
-    local where=$1 status=0
+    local where=$1 create=${2:-} status=0
     r "$where" cat config >/dev/null 2>&1 || status=$?
     case "$status" in
     0) ;;
     10)
+        [ "$create" = create ] || fail "There are no backups in the $where repository yet."
         log "Creating the $where repository."
         if [ "$where" = offsite ]; then
             RESTIC_FROM_PASSWORD=$RESTIC_PASSWORD r offsite init --from-repo "$LOCAL" --copy-chunker-params
@@ -84,7 +86,7 @@ cmd_backup() {
     if ! sql -N -e "SELECT COUNT(*) FROM versions" "$DB" >/dev/null 2>&1; then
         fail "The database holds no installed OJS, so there is nothing to back up."
     fi
-    ensure_repo local
+    ensure_repo local create
     log "Dumping the database."
     # One consistent read of the database without locking the site.
     mariadb-dump --defaults-extra-file="$cnf" --single-transaction --quick --routines --triggers --events \
@@ -96,7 +98,7 @@ cmd_backup() {
     r local forget --host jps "${KEEP[@]}" --prune --quiet
     r local check --quiet
     if [ -n "${BACKUP_OFFSITE_REPOSITORY:-}" ]; then
-        ensure_repo offsite
+        ensure_repo offsite create
         log "Copying to the off-site repository."
         RESTIC_FROM_PASSWORD=$RESTIC_PASSWORD r offsite copy --from-repo "$LOCAL" --host jps --quiet
         r offsite forget --host jps "${KEEP[@]}" --prune --quiet
@@ -117,6 +119,7 @@ cmd_snapshots() {
 cmd_latest_id() {
     local where=local
     [ "${1:-}" = --offsite ] && where=offsite
+    ensure_repo "$where"
     r "$where" snapshots --host jps --json latest 2>/dev/null | grep -o '"short_id":"[0-9a-f]*"' | tail -n 1 | cut -d'"' -f4 |
         grep . || fail "No backups in the $where repository."
 }
@@ -130,6 +133,7 @@ cmd_restore() {
     local snapshot=${1:-latest} pick
     # "latest" means this journal's latest; restic takes no such filter with a snapshot's own ID.
     if [ "$snapshot" = latest ]; then pick=(latest --host jps); else pick=("$snapshot"); fi
+    ensure_repo "$where"
     r "$where" snapshots "${pick[@]}" >/dev/null 2>&1 || fail "No snapshot \"$snapshot\" in the $where repository."
     log "Restoring files from the $where snapshot $snapshot."
     for dir in files public config; do

@@ -355,9 +355,9 @@ alert)
     subject=${2:?Usage: ./ojs alert \"<subject>\" < message}
     # Through the running OJS container if there is one, otherwise a short-lived one.
     if [ -n "$(docker compose ps -q --status running ojs)" ]; then
-        docker compose exec -T ojs jps-alert "$subject"
+        docker compose exec -T -e ALERT_EMAIL="${ALERT_EMAIL:-}" ojs jps-alert "$subject"
     else
-        docker compose run --rm --no-deps -T ojs jps-alert "$subject"
+        docker compose run --rm --no-deps -T -e ALERT_EMAIL="${ALERT_EMAIL:-}" ojs jps-alert "$subject"
     fi
     ;;
 status)

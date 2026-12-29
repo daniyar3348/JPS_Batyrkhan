@@ -21,14 +21,28 @@ done
 # allowed_hosts check passes. Page addresses are not hard-coded: OJS 3.5 adds the language to them
 # (/index/en/...) only while the site has more than one, so the script follows OJS's own redirects and
 # form addresses, and requests their paths here.
+# On a server with HTTPS, OJS sends plain-HTTP requests on to https:// and marks its session cookie
+# secure, so requests go to this container's own HTTPS port there (its certificate is self-signed, which
+# is fine inside the container).
 host=$(jps-host)
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
 jar=$workdir/cookies
 page=$workdir/page
 
+case $OJS_BASE_URL in
+https://*)
+    origin=https://$host
+    connect=(--insecure --connect-to "$host:443:127.0.0.1:443")
+    ;;
+*)
+    origin=http://127.0.0.1
+    connect=(-H "Host: $host")
+    ;;
+esac
+
 http() {
-    curl -sS --max-time 600 -H "Host: $host" -b "$jar" -c "$jar" "$@"
+    curl -sS --max-time 600 "${connect[@]}" -b "$jar" -c "$jar" "$@"
 }
 
 say() {
@@ -45,7 +59,7 @@ page_text() {
     sed -e 's/<[^>]*>/ /g' -e 's/&[a-z]*;/ /g' "$page" | tr -s ' \t' ' ' | grep -v '^ *$' | head -n 40 || true
 }
 
-# Path and query of an address, so that OJS's absolute links can be requested at 127.0.0.1.
+# Path and query of an address, so that OJS's absolute links can be requested inside this container.
 path_of() {
     php -r '$u = parse_url($argv[1]); echo ($u["path"] ?? "/") . (isset($u["query"]) ? "?" . $u["query"] : "");' "$1"
 }
@@ -54,7 +68,7 @@ path_of() {
 fetch() {
     local path=$1 result
     for _ in 1 2 3 4 5; do
-        result=$(http -o "$page" -w '%{http_code} %{redirect_url}' "http://127.0.0.1$path")
+        result=$(http -o "$page" -w '%{http_code} %{redirect_url}' "$origin$path")
         case ${result%% *} in
         30?) path=$(path_of "${result#* }") ;;
         2??) return 0 ;;
@@ -98,7 +112,7 @@ else
     say "Installing OJS (this creates the database tables and takes a minute)..."
     fetch /index.php/index/install
     action=$(form_action installForm)
-    status=$(http -o "$page" -w '%{http_code}' "http://127.0.0.1$action" \
+    status=$(http -o "$page" -w '%{http_code}' "$origin$action" \
         --data-urlencode "installing=0" \
         --data-urlencode "locale=en" \
         --data-urlencode "timeZone=${OJS_TIME_ZONE:-UTC}" \
@@ -135,7 +149,7 @@ journal_value() {
 JOURNAL_PATH=$(journal_value urlPath)
 JOURNAL_NAME=$(journal_value name)
 
-status=$(http -o /dev/null -w '%{http_code}' "http://127.0.0.1/index.php/$JOURNAL_PATH")
+status=$(http -o /dev/null -w '%{http_code}' "$origin/index.php/$JOURNAL_PATH")
 if [ "$status" = 200 ]; then
     say "The journal \"$JOURNAL_PATH\" already exists."
 elif [ "$status" != 404 ]; then
@@ -146,7 +160,7 @@ else
     # Sign in as the administrator, as in a browser.
     fetch /index.php/index/login
     action=$(form_action login)
-    status=$(http -o "$page" -w '%{http_code}' "http://127.0.0.1$action" \
+    status=$(http -o "$page" -w '%{http_code}' "$origin$action" \
         --data-urlencode "csrfToken=$(form_token)" \
         --data-urlencode "username=$OJS_ADMIN_USERNAME" \
         --data-urlencode "password=$OJS_ADMIN_PASSWORD" \
@@ -179,7 +193,7 @@ else
         ], JSON_UNESCAPED_UNICODE);' "$settings")
     status=$(http -o "$page" -w '%{http_code}' -X POST \
         -H "X-Csrf-Token: $token" -H "Accept: application/json" -H "Content-Type: application/json" \
-        --data "$body" http://127.0.0.1/index.php/index/api/v1/contexts)
+        --data "$body" "$origin/index.php/index/api/v1/contexts")
     if [ "$status" != 200 ]; then
         say "OJS refused to create the journal (HTTP $status):" >&2
         cat "$page" >&2
