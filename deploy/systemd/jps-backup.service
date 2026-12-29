@@ -1,0 +1,10 @@
+[Unit]
+Description=Journal: nightly backup (./ojs backup)
+Wants=network-online.target
+After=network-online.target docker.service
+OnFailure=jps-alert@%n.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/jps
+ExecStart=/opt/jps/ojs backup scheduled

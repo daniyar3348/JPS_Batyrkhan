@@ -1,6 +1,33 @@
-# The journal's OJS on one machine: OJS itself, its database and, for local work, a mail catcher.
-# Settings come from .env (see .env.example). Start everything with ./ojs up, then ./ojs install.
+# The journal's OJS on one machine: OJS itself, its database, OJS's background work and, for local work,
+# a mail catcher. Settings come from .env (see .env.example). Start everything with ./ojs up, then
+# ./ojs install. On the server compose.production.yaml is added on top (COMPOSE_FILE in .env): Caddy
+# with HTTPS in front, no mail catcher.
 name: jps
+
+# Docker keeps at most 50 MB of logs per container, so logs cannot fill the disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+# OJS's background work runs from the same image as OJS, with the same files.
+x-background: &background
+  image: jps-ojs:${OJS_VERSION:-3_5_0-7}
+  # Built by the ojs service.
+  pull_policy: never
+  platform: linux/amd64
+  restart: unless-stopped
+  depends_on:
+    ojs:
+      condition: service_healthy
+  healthcheck:
+    disable: true
+  volumes:
+    - ojs-config:/var/www/config
+    - ojs-files:/var/www/files
+    - ojs-public:/var/www/html/public
+  logging: *logging
 
 services:
   db:
@@ -18,6 +45,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
+    logging: *logging
 
   ojs:
     build:
@@ -31,8 +59,9 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Only this machine can open OJS directly; on the server visitors come through Caddy.
     ports:
-      - "${HTTP_PORT:-8080}:80"
+      - "127.0.0.1:${HTTP_PORT:-8080}:80"
     environment:
       OJS_BASE_URL: ${OJS_BASE_URL:?set OJS_BASE_URL in .env}
       OJS_ALLOWED_HOSTS: ${OJS_ALLOWED_HOSTS:-}
@@ -53,22 +82,66 @@ services:
       OJS_MAIL_FROM: ${OJS_MAIL_FROM:-}
       # Read by ./ojs configure, which saves it in the payment plugin's settings.
       HALYK_EPAY_CLIENT_SECRET: ${HALYK_EPAY_CLIENT_SECRET:-}
+      # Where ./ojs alert sends warnings, such as a failed backup.
+      ALERT_EMAIL: ${ALERT_EMAIL:-}
     volumes:
       - ojs-config:/var/www/config
       - ojs-files:/var/www/files
       - ojs-public:/var/www/html/public
       # The journal's settings and texts, applied by ./ojs configure.
       - ./journal:/var/www/jps/journal:ro
+    logging: *logging
+
+  # Scheduled tasks every minute: reminders to reviewers, statistics, clean-ups.
+  scheduler:
+    <<: *background
+    command: jps-background scheduler
+
+  # Queued jobs: e-mails, search indexing, DOI deposits.
+  worker:
+    <<: *background
+    command: jps-background worker
+
+  # Backups: ./ojs backup, snapshots, restore and restore-drill start it when needed (see docker/backup).
+  backup:
+    build: docker/backup
+    image: jps-backup
+    profiles: [tools]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_NAME: ${DB_NAME:-ojs}
+      DB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}
+      RESTIC_PASSWORD: ${BACKUP_PASSWORD:-}
+      RESTIC_CACHE_DIR: /cache
+      BACKUP_OFFSITE_REPOSITORY: ${BACKUP_OFFSITE_REPOSITORY:-}
+      AWS_ACCESS_KEY_ID: ${BACKUP_OFFSITE_ACCESS_KEY:-}
+      AWS_SECRET_ACCESS_KEY: ${BACKUP_OFFSITE_SECRET_KEY:-}
+      AWS_DEFAULT_REGION: ${BACKUP_OFFSITE_REGION:-}
+      TZ: ${OJS_TIME_ZONE:-Asia/Almaty}
+    volumes:
+      - ojs-files:/backup/files
+      - ojs-public:/backup/public
+      - ojs-config:/backup/config
+      - ${BACKUP_DIR:-./backups}:/repository
+      - backup-cache:/cache
+    # Lets the tests reach a stand-in S3 server on this machine.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    logging: *logging
 
   # Catches every e-mail OJS sends; read them at http://localhost:8025. Local work only.
   mailpit:
     image: axllent/mailpit:v1.34.1
     restart: unless-stopped
     ports:
-      - "${MAILPIT_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+    logging: *logging
 
 volumes:
   db-data:
   ojs-config:
   ojs-files:
   ojs-public:
+  backup-cache:

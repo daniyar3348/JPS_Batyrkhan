@@ -5,7 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1
 
-# Same reader as ./ojs: values may contain spaces and brackets.
+# Same reader as ./ojs: values may contain spaces and brackets. As with Docker Compose, a variable already
+# set in the shell wins over .env.
+from_shell=$'\n'$(compgen -e)$'\n'
 while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
     case "$line" in '' | '#'*) continue ;; esac
@@ -13,7 +15,8 @@ while IFS= read -r line || [ -n "$line" ]; do
     if [[ $value =~ ^\"(.*)\"$ || $value =~ ^\'(.*)\'$ ]]; then
         value=${BASH_REMATCH[1]}
     fi
-    export "${line%%=*}=$value"
+    key=${line%%=*}
+    case "$from_shell" in *$'\n'"$key"$'\n'*) ;; *) export "$key=$value" ;; esac
 done <.env
 
 # A value of journal/settings.json, read by PHP in the OJS container: the host may have no JSON tool.
@@ -74,25 +77,54 @@ echo "Access control"
 expect 302 "$base/index/admin"
 expect 302 "$journal/management/settings/context"
 status=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: not-our-site.example" "$journal")
-if [ "$status" = 400 ]; then ok "a foreign host name is refused (400)"; else bad "a foreign host name got $status"; fi
+# OJS answers 400; on the server Caddy already refuses it with 421.
+if [ "$status" = 400 ] || [ "$status" = 421 ]; then ok "a foreign host name is refused ($status)"; else bad "a foreign host name got $status"; fi
+
+running=$(docker compose ps --status running --services)
+
+echo "Background work"
+for service in scheduler worker; do
+    if grep -qx "$service" <<<"$running"; then ok "$service is running"; else bad "$service is not running"; fi
+done
+
+if [[ $base == https://* ]]; then
+    echo "Server"
+    host=${base#https://}
+    location=$(curl -s -o /dev/null -w '%{redirect_url}' "http://$host/")
+    if [[ $location == https://* ]]; then ok "http:// moves to https://"; else bad "http:// does not move to https:// ($location)"; fi
+    if grep -qi '^strict-transport-security:' <<<"$(curl -s -D - -o /dev/null "$journal")"; then
+        ok "browsers are told to keep to HTTPS"
+    else
+        bad "no Strict-Transport-Security header"
+    fi
+    if curl -s -o /dev/null --max-time 5 "http://127.0.0.1:${HTTP_PORT:-8080}/"; then
+        bad "OJS answers directly on port ${HTTP_PORT:-8080}, bypassing HTTPS"
+    else
+        ok "OJS is reachable only through HTTPS"
+    fi
+fi
 
 echo "E-mail"
-# OJS sends a password reset link to the administrator; Mailpit should receive it.
-cookies=$(mktemp)
-curl -s -c "$cookies" -b "$cookies" -o "$body" "$journal/login/lostPassword"
-token=$(grep -o 'name="csrfToken" value="[^"]*"' "$body" | head -n 1 | sed 's/.*value="\([^"]*\)"/\1/')
-curl -s -c "$cookies" -b "$cookies" -o /dev/null "$journal/login/requestResetPassword" \
-    --data-urlencode "csrfToken=$token" --data-urlencode "email=$OJS_ADMIN_EMAIL"
-rm -f "$cookies"
-found=no
-for _ in $(seq 1 15); do
-    if grep -q 'Password Reset' <<<"$(curl -s "$mailpit/api/v1/search?query=to:$OJS_ADMIN_EMAIL")"; then
-        found=yes
-        break
-    fi
-    sleep 1
-done
-if [ "$found" = yes ]; then ok "password reset e-mail reached Mailpit"; else bad "no password reset e-mail in Mailpit"; fi
+if ! grep -qx mailpit <<<"$running"; then
+    echo "  skip  no Mailpit here: mail goes to the real mail service"
+else
+    # OJS sends a password reset link to the administrator; Mailpit should receive it.
+    cookies=$(mktemp)
+    curl -s -c "$cookies" -b "$cookies" -o "$body" "$journal/login/lostPassword"
+    token=$(grep -o 'name="csrfToken" value="[^"]*"' "$body" | head -n 1 | sed 's/.*value="\([^"]*\)"/\1/')
+    curl -s -c "$cookies" -b "$cookies" -o /dev/null "$journal/login/requestResetPassword" \
+        --data-urlencode "csrfToken=$token" --data-urlencode "email=$OJS_ADMIN_EMAIL"
+    rm -f "$cookies"
+    found=no
+    for _ in $(seq 1 15); do
+        if grep -q 'Password Reset' <<<"$(curl -s "$mailpit/api/v1/search?query=to:$OJS_ADMIN_EMAIL")"; then
+            found=yes
+            break
+        fi
+        sleep 1
+    done
+    if [ "$found" = yes ]; then ok "password reset e-mail reached Mailpit"; else bad "no password reset e-mail in Mailpit"; fi
+fi
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures check(s) failed."

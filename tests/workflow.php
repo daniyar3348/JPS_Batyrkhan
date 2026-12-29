@@ -50,11 +50,16 @@ final class Session
 
     public function __construct(private string $host, private string $journalPath)
     {
-        // Requests go to the site's public address, connected to Apache in this container.
-        $hostAndPort = str_contains($host, ':') ? $host : "{$host}:80";
+        // Requests go to the site's public address, connected to Apache in this container. A site on
+        // HTTPS (behind Caddy on the server) is reached on Apache's own HTTPS port, whose certificate is
+        // made up by PKP's image: OJS then sees HTTPS, and sends its secure-only cookies.
+        $https = str_starts_with((string) getenv('OJS_BASE_URL'), 'https:');
+        $port = $https ? 443 : 80;
+        $hostAndPort = str_contains($host, ':') ? $host : "{$host}:{$port}";
         $this->http = new Client([
-            'base_uri' => "http://{$host}",
-            'curl' => [CURLOPT_CONNECT_TO => ["{$hostAndPort}:127.0.0.1:80"]],
+            'base_uri' => ($https ? 'https' : 'http') . "://{$host}",
+            'curl' => [CURLOPT_CONNECT_TO => ["{$hostAndPort}:127.0.0.1:{$port}"]],
+            'verify' => !$https,
             'cookies' => new CookieJar(),
             'http_errors' => false,
             'allow_redirects' => false,
@@ -181,7 +186,7 @@ final class StandInBank extends HalykEpayBank
 }
 
 /** Waits for an e-mail to $to whose subject contains $subject, sent after $since. */
-function mailArrived(string $to, string $subject, string $since, Session $anyone): bool
+function mailArrived(string $to, string $subject, string $since): bool
 {
     $mailpit = new Client(['base_uri' => 'http://mailpit:8025', 'http_errors' => false, 'timeout' => 10]);
     for ($i = 0; $i < 20; $i++) {
@@ -191,8 +196,7 @@ function mailArrived(string $to, string $subject, string $since, Session $anyone
                 return true;
             }
         }
-        // OJS sends some mail from its job queue, which runs after web requests.
-        $anyone->page('/index.php/index');
+        // OJS sends some mail from its job queue, which the worker container runs within seconds.
         sleep(1);
     }
     return false;
@@ -293,7 +297,7 @@ try {
     $test->check($submission['stageId'] === WORKFLOW_STAGE_ID_EDITING, 'the article moves to copyediting');
 
     echo "Author's mail\n";
-    $test->check(mailArrived('e2e-author@test.example', 'Payment Request', $since, $a), 'the author gets the payment request by e-mail');
+    $test->check(mailArrived('e2e-author@test.example', 'Payment Request', $since), 'the author gets the payment request by e-mail');
 
     // --- 3. Publishing waits for the fee -----------------------------------------------------------
     echo "Publishing\n";
@@ -403,10 +407,15 @@ try {
     $test->check(false, 'the test ran to the end');
 } finally {
     // --- Cleanup: nothing of the test stays in the journal -----------------------------------------
-    if ($created['submission'] && ($submission = Repo::submission()->get($created['submission']))) {
+    // ...unless JPS_KEEP_ARTICLE=1: the backup tests then check that the published article survives a restore.
+    $keep = getenv('JPS_KEEP_ARTICLE') === '1' && !$test->failures();
+    if ($keep) {
+        echo "Kept the published article for the backup tests: submission {$created['submission']}\n";
+    }
+    if (!$keep && $created['submission'] && ($submission = Repo::submission()->get($created['submission']))) {
         Repo::submission()->delete($submission);
     }
-    if ($created['issue'] && ($issue = Repo::issue()->get($created['issue']))) {
+    if (!$keep && $created['issue'] && ($issue = Repo::issue()->get($created['issue']))) {
         Repo::issue()->delete($issue);
     }
     $journal = app()->get('context')->get($journal->getId());

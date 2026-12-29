@@ -1,0 +1,40 @@
+# The server's additions to compose.yaml, switched on by this line in .env:
+#   COMPOSE_FILE=compose.yaml:compose.production.yaml
+# Caddy answers on ports 80 and 443 with a Let's Encrypt certificate for OJS_BASE_URL's domain; OJS is
+# reachable only through it. Mail goes to the real mail service from .env, not to Mailpit.
+services:
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    depends_on:
+      - ojs
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      OJS_BASE_URL: ${OJS_BASE_URL:?set OJS_BASE_URL in .env}
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # The certificate and its key; kept so that Let's Encrypt is not asked again on every start.
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  ojs:
+    # Not even this machine opens OJS directly: everything goes through Caddy.
+    ports: !reset []
+    environment:
+      OJS_FORCE_SSL: "On"
+
+  mailpit:
+    # Not started on the server. (A test can start it with COMPOSE_PROFILES=local-mail.)
+    profiles: [local-mail]
+
+volumes:
+  caddy-data:
+  caddy-config:

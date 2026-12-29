@@ -89,6 +89,14 @@ function settingsFromEnvironment(): array
         'security' => [
             'force_ssl' => onOff(env('OJS_FORCE_SSL', 'Off')),
         ],
+        // Scheduled tasks and queued jobs run in their own containers (jps-background), not at the end of
+        // visitors' page loads: reminders and e-mails go out on time however quiet the site is.
+        'schedule' => [
+            'task_runner' => 'Off',
+        ],
+        'queues' => [
+            'job_runner' => 'Off',
+        ],
         'email' => [
             'default' => $mailDriver,
             'smtp' => $smtp ? 'On' : UNSET_KEY,

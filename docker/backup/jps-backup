@@ -1,0 +1,181 @@
+#!/bin/bash
+# Backups of the journal with restic, run in the backup container by ./ojs backup, restore and
+# restore-drill. A snapshot holds everything needed to bring the journal back:
+#   /backup/database.sql   the database, dumped first
+#   /backup/files          uploaded manuscripts, reviews and galleys (volume ojs-files)
+#   /backup/public         logos and other public files (volume ojs-public)
+#   /backup/config         config.inc.php with OJS's application key (volume ojs-config)
+#   /backup/manifest.txt   counts taken at backup time, to check a restore against
+# Snapshots are encrypted with BACKUP_PASSWORD. They go to /repository (BACKUP_DIR on this machine) and,
+# if BACKUP_OFFSITE_REPOSITORY is set, are copied to S3-compatible storage elsewhere.
+#
+#   jps-backup backup [tag]                    take a snapshot, thin out old ones, copy off-site
+#   jps-backup snapshots                       list the snapshots
+#   jps-backup latest-id [--offsite]           the ID of the latest snapshot
+#   jps-backup restore [--offsite] [snapshot]  put a snapshot back (default: the latest); OJS must be stopped
+#   jps-backup verify                          check a restored copy against its manifest
+set -euo pipefail
+
+LOCAL=/repository
+DATA=/backup
+DB=${DB_NAME:-ojs}
+# Thinning: the last 7 days, then one a week for 5 weeks, then one a month for a year.
+KEEP=(--keep-daily 7 --keep-weekly 5 --keep-monthly 12)
+
+log() { echo "[backup] $*"; }
+fail() {
+    echo "[backup] $*" >&2
+    exit 1
+}
+
+[ -n "${RESTIC_PASSWORD:-}" ] || fail "BACKUP_PASSWORD is not set in .env."
+[ -n "${DB_ROOT_PASSWORD:-}" ] || fail "DB_ROOT_PASSWORD is not set in .env."
+
+# The database's password goes in a file, not on command lines that other processes can see.
+cnf=$(mktemp)
+trap 'rm -f "$cnf"' EXIT
+printf '[client]\nhost=db\nuser=root\npassword="%s"\n' "$DB_ROOT_PASSWORD" >"$cnf"
+sql() { mariadb --defaults-extra-file="$cnf" "$@"; }
+count() { sql -N -e "SELECT COUNT(*) FROM \`$1\`" "$DB"; }
+
+repo() {
+    case "$1" in
+    local) echo "$LOCAL" ;;
+    offsite) echo "${BACKUP_OFFSITE_REPOSITORY:?BACKUP_OFFSITE_REPOSITORY is not set in .env}" ;;
+    esac
+}
+r() {
+    local where=$1
+    shift
+    restic -r "$(repo "$where")" "$@"
+}
+
+# Creates the repository on first use. The off-site one gets the local one's chunking, so copies share data.
+ensure_repo() {
+    local where=$1 status=0
+    r "$where" cat config >/dev/null 2>&1 || status=$?
+    case "$status" in
+    0) ;;
+    10)
+        log "Creating the $where repository."
+        if [ "$where" = offsite ]; then
+            RESTIC_FROM_PASSWORD=$RESTIC_PASSWORD r offsite init --from-repo "$LOCAL" --copy-chunker-params
+        else
+            r local init
+        fi
+        ;;
+    12) fail "BACKUP_PASSWORD does not open the $where repository." ;;
+    *) r "$where" cat config >/dev/null ;; # shows restic's own error
+    esac
+}
+
+manifest() {
+    echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "ojs_version=$(sql -N -e "SELECT CONCAT(major, '.', minor, '.', revision, '-', build) FROM versions WHERE current = 1 AND product_type = 'core'" "$DB")"
+    for table in users submissions publications files; do
+        echo "$table=$(count "$table")"
+    done
+    echo "files_on_disk=$(find "$DATA/files" -type f | wc -l)"
+}
+
+cmd_backup() {
+    local tag=${1:-scheduled}
+    # An empty or broken database is not saved: it would become the latest backup.
+    if ! sql -N -e "SELECT COUNT(*) FROM versions" "$DB" >/dev/null 2>&1; then
+        fail "The database holds no installed OJS, so there is nothing to back up."
+    fi
+    ensure_repo local
+    log "Dumping the database."
+    # One consistent read of the database without locking the site.
+    mariadb-dump --defaults-extra-file="$cnf" --single-transaction --quick --routines --triggers --events \
+        --hex-blob "$DB" >"$DATA/database.sql"
+    # Files are saved after the dump: a file uploaded in between is extra, never missing.
+    manifest >"$DATA/manifest.txt"
+    log "Saving a snapshot ($(tr '\n' ' ' <"$DATA/manifest.txt"))."
+    r local backup "$DATA" --host jps --tag "$tag" --quiet
+    r local forget --host jps "${KEEP[@]}" --prune --quiet
+    r local check --quiet
+    if [ -n "${BACKUP_OFFSITE_REPOSITORY:-}" ]; then
+        ensure_repo offsite
+        log "Copying to the off-site repository."
+        RESTIC_FROM_PASSWORD=$RESTIC_PASSWORD r offsite copy --from-repo "$LOCAL" --host jps --quiet
+        r offsite forget --host jps "${KEEP[@]}" --prune --quiet
+        r offsite check --quiet
+    fi
+    log "Done: $(r local snapshots --host jps --latest 1 --compact | grep -E '^[0-9a-f]{8} ')"
+}
+
+cmd_snapshots() {
+    echo "On this machine:"
+    r local snapshots --host jps --compact
+    if [ -n "${BACKUP_OFFSITE_REPOSITORY:-}" ]; then
+        echo "Off-site:"
+        r offsite snapshots --host jps --compact
+    fi
+}
+
+cmd_latest_id() {
+    local where=local
+    [ "${1:-}" = --offsite ] && where=offsite
+    r "$where" snapshots --host jps --json latest 2>/dev/null | grep -o '"short_id":"[0-9a-f]*"' | tail -n 1 | cut -d'"' -f4 |
+        grep . || fail "No backups in the $where repository."
+}
+
+cmd_restore() {
+    local where=local
+    if [ "${1:-}" = --offsite ]; then
+        where=offsite
+        shift
+    fi
+    local snapshot=${1:-latest} pick
+    # "latest" means this journal's latest; restic takes no such filter with a snapshot's own ID.
+    if [ "$snapshot" = latest ]; then pick=(latest --host jps); else pick=("$snapshot"); fi
+    r "$where" snapshots "${pick[@]}" >/dev/null 2>&1 || fail "No snapshot \"$snapshot\" in the $where repository."
+    log "Restoring files from the $where snapshot $snapshot."
+    for dir in files public config; do
+        find "$DATA/$dir" -mindepth 1 -delete
+    done
+    r "$where" restore "${pick[@]}" --target / --quiet \
+        --include /backup/files --include /backup/public --include /backup/config --include /backup/manifest.txt
+    log "Restoring the database."
+    sql -e "DROP DATABASE IF EXISTS \`$DB\`; CREATE DATABASE \`$DB\`;"
+    r "$where" dump "${pick[@]}" /backup/database.sql | sql "$DB"
+    cmd_verify
+}
+
+cmd_verify() {
+    [ -f "$DATA/manifest.txt" ] || fail "No manifest: restore a snapshot first."
+    local problems=0 key expected actual missing
+    while IFS='=' read -r key expected; do
+        case "$key" in
+        users | submissions | publications | files) actual=$(count "$key") ;;
+        files_on_disk) actual=$(find "$DATA/files" -type f | wc -l) ;;
+        *) continue ;;
+        esac
+        if [ "$actual" != "$expected" ]; then
+            log "MISMATCH $key: $actual, the backup had $expected"
+            problems=$((problems + 1))
+        fi
+    done <"$DATA/manifest.txt"
+    # Every file the database refers to is on disk.
+    missing=$(sql -N -e "SELECT path FROM files" "$DB" | while IFS= read -r path; do
+        [ -f "$DATA/files/$path" ] || echo "$path"
+    done | wc -l)
+    if [ "$missing" -ne 0 ]; then
+        log "MISSING $missing file(s) that the database refers to"
+        problems=$((problems + 1))
+    fi
+    [ "$problems" -eq 0 ] || fail "The restored copy does not match the backup."
+    log "The restored copy matches the backup of $(sed -n 's/^date=//p' "$DATA/manifest.txt"): $(grep -vE '^(date|ojs_version)=' "$DATA/manifest.txt" | tr '\n' ' ')"
+}
+
+command=${1:-}
+shift || true
+case "$command" in
+backup) cmd_backup "$@" ;;
+snapshots) cmd_snapshots ;;
+latest-id) cmd_latest_id "$@" ;;
+restore) cmd_restore "$@" ;;
+verify) cmd_verify ;;
+*) fail "Usage: jps-backup backup [tag] | snapshots | latest-id [--offsite] | restore [--offsite] [snapshot] | verify" ;;
+esac

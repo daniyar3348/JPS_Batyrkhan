@@ -1,0 +1,26 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * Sends a warning to ALERT_EMAIL through OJS's own mail settings, for example when a backup fails.
+ * Usage: jps-alert "<subject>" < message
+ */
+
+declare(strict_types=1);
+
+use Illuminate\Mail\Message;
+use Illuminate\Support\Facades\Mail;
+use PKP\config\Config;
+
+require '/usr/local/lib/jps/jps.php';
+
+$subject = $argv[1] ?? Jps\fail('Usage: jps-alert "<subject>" < message');
+$to = getenv('ALERT_EMAIL') ?: Jps\fail('ALERT_EMAIL is not set in .env, so the warning was not sent.');
+$from = Config::getVar('email', 'default_envelope_sender') ?: $to;
+$body = stream_get_contents(STDIN) ?: '';
+$site = Config::getVar('general', 'base_url');
+
+Mail::raw("{$body}\n\n-- \nSent by the journal's server, {$site}\n", function (Message $message) use ($to, $from, $subject, $site) {
+    $message->to($to)->from($from)->subject("[{$site}] {$subject}");
+});
+Jps\say("Warning sent to {$to}: {$subject}");

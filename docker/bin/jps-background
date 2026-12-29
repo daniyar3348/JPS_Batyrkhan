@@ -1,0 +1,27 @@
+#!/bin/sh
+# OJS's background work, in its own container instead of at the end of visitors' page loads:
+#   scheduler  scheduled tasks every minute: reminders to reviewers, statistics, clean-ups
+#   worker     queued jobs as they come: e-mails, search indexing, DOI deposits
+# Waits until OJS is installed; the OJS container keeps config.inc.php up to date.
+set -eu
+
+conf=/var/www/config/config.inc.php
+until [ -f "$conf" ] && grep -q '^installed = On' "$conf"; do
+    sleep 10
+done
+
+cd /var/www/html
+case "${1:-}" in
+scheduler)
+    # Runs "scheduler.php run" at the start of every minute.
+    exec php lib/pkp/tools/scheduler.php work
+    ;;
+worker)
+    # Ends after an hour and is started again by Docker, which keeps its memory use low.
+    exec php lib/pkp/tools/jobs.php work --max-time=3600
+    ;;
+*)
+    echo "Usage: jps-background scheduler|worker" >&2
+    exit 64
+    ;;
+esac

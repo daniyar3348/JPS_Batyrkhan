@@ -1,0 +1,24 @@
+# Caddy in front of OJS on the server: gets and renews the HTTPS certificate from Let's Encrypt by itself,
+# sends http:// to https://, and passes requests on to OJS. The site's address is OJS_BASE_URL from .env.
+{
+	servers {
+		# A request whose Host differs from the name its connection was opened for is refused (421).
+		strict_sni_host on
+	}
+}
+
+{$OJS_BASE_URL} {
+	encode zstd gzip
+
+	header {
+		# Browsers keep using HTTPS for a year once they have seen the site.
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "SAMEORIGIN"
+		-Server
+		-X-Powered-By
+	}
+
+	reverse_proxy ojs:80
+}

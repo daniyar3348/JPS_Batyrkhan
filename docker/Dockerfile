@@ -1,5 +1,4 @@
-# The journal's OJS image: PKP's official image plus our scripts and plugins (the theme; the card payment
-# plugin comes in stage 4).
+# The journal's OJS image: PKP's official image plus our scripts and plugins (the theme and card payments).
 ARG OJS_VERSION=3_5_0-7
 FROM pkpofficial/ojs:${OJS_VERSION}
 
@@ -9,6 +8,9 @@ COPY --chmod=0755 bin/ /usr/local/bin/
 COPY lib/ /usr/local/lib/jps/
 # Added to OJS's own plugins; owned by root, so the web server can read them but not change them.
 COPY plugins/ /var/www/html/plugins/
+# Behind the HTTPS proxy on the server: the visitor's address and HTTPS reach OJS.
+COPY apache/jps-proxy.conf /etc/apache2/conf-available/jps-proxy.conf
+RUN a2enmod -q remoteip && a2enconf -q jps-proxy
 
 # config.inc.php lives on its own volume, so the installer's changes survive a rebuilt or updated image.
 # OJS always reads it from its own directory, hence the link.

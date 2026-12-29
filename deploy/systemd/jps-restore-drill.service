@@ -1,0 +1,10 @@
+[Unit]
+Description=Journal: weekly restore drill (./ojs restore-drill)
+Wants=network-online.target
+After=network-online.target docker.service jps-backup.service
+OnFailure=jps-alert@%n.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/jps
+ExecStart=/opt/jps/ojs restore-drill --scheduled

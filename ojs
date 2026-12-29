@@ -12,15 +12,24 @@ usage() {
 Usage: ./ojs <command>
 
   init        create .env from .env.example with new random passwords
-  up          build the image and start OJS, the database and Mailpit
+              --server https://journal.example: the server's settings (Caddy with HTTPS, no Mailpit)
+  up          build the image and start OJS, the database and Mailpit (on the server: Caddy)
   install     install OJS and create the journal (safe to run again)
   configure   apply journal/settings.json to the journal; --dry-run shows the changes only
   demo-users  create test accounts for each role on a local copy (password: DEMO_PASSWORD in .env)
   test        check the site and run an article through the whole workflow
   test-card   the same, with the author paying by card on Halyk Bank's test page in a browser
               (needs Node.js; once: npm --prefix tests install && npx --prefix tests playwright install chromium)
+  backup [tag]          take a backup now (the server does it every night)
+  snapshots             list the backups
+  restore [--offsite] [snapshot] [--yes]
+                        put a backup back, the latest by default; saves the current state first
+  restore-drill [--offsite]
+                        restore the latest backup into a separate copy and check it; the site is not touched
+  upgrade <version>     back up, then move to another OJS release, e.g. 3_5_0-8 (a tag of pkpofficial/ojs)
+  alert "<subject>"     e-mail a warning (text from standard input) to ALERT_EMAIL
   status      show the containers and their health
-  logs [svc]  follow the logs (all services, or ojs, db, mailpit)
+  logs [svc]  follow the logs (all services, or ojs, db, scheduler, worker, caddy, mailpit)
   shell       open a shell in the OJS container
   down        stop everything; the data stays
   reset       stop everything and DELETE all data: database, files, settings
@@ -33,7 +42,10 @@ load_env() {
         echo "No .env file. Run ./ojs init to create one." >&2
         exit 1
     fi
-    local line key value
+    local line key value from_shell
+    # As with Docker Compose, a variable already set in the shell wins over .env. (No associative arrays:
+    # macOS still ships bash 3.2.)
+    from_shell=$'\n'$(compgen -e)$'\n'
     while IFS= read -r line || [ -n "$line" ]; do
         line=${line%$'\r'} # saved by a Windows editor
         case "$line" in '' | '#'*) continue ;; esac
@@ -42,7 +54,7 @@ load_env() {
         if [[ $value =~ ^\"(.*)\"$ || $value =~ ^\'(.*)\'$ ]]; then
             value=${BASH_REMATCH[1]}
         fi
-        export "$key=$value"
+        case "$from_shell" in *$'\n'"$key"$'\n'*) ;; *) export "$key=$value" ;; esac
     done <.env
 }
 
@@ -59,6 +71,11 @@ require_docker() {
         echo "Docker is not running. Start Docker Desktop (or the docker service) and try again." >&2
         exit 1
     fi
+}
+
+# The backup container's image; built quietly, so that its output does not mix with the command's.
+backup_image() {
+    docker compose build -q backup
 }
 
 secret() {
@@ -91,18 +108,46 @@ init)
         echo ".env already exists; nothing changed." >&2
         exit 1
     fi
+    server=
+    if [ "${2:-}" = --server ]; then
+        server=${3:-}
+        if ! [[ $server =~ ^https://[a-z0-9.-]+$ ]]; then
+            echo "Give the site's address: ./ojs init --server https://journal.example" >&2
+            exit 1
+        fi
+    fi
     sed -e "s/^DB_PASSWORD=$/DB_PASSWORD=$(secret)/" \
         -e "s/^DB_ROOT_PASSWORD=$/DB_ROOT_PASSWORD=$(secret)/" \
         -e "s/^OJS_ADMIN_PASSWORD=$/OJS_ADMIN_PASSWORD=$(secret)/" \
         -e "s/^DEMO_PASSWORD=$/DEMO_PASSWORD=$(secret)/" \
+        -e "s/^BACKUP_PASSWORD=$/BACKUP_PASSWORD=$(secret)$(secret)/" \
         .env.example >.env
-    echo "Created .env with new passwords. The administrator's password is OJS_ADMIN_PASSWORD in .env."
+    if [ -n "$server" ]; then
+        sed -i.bak -e "s|^OJS_BASE_URL=.*|OJS_BASE_URL=$server|" \
+            -e "s|^# COMPOSE_FILE=|COMPOSE_FILE=|" \
+            -e "s|^OJS_SMTP_SERVER=mailpit$|OJS_SMTP_SERVER=|" \
+            -e "s|^OJS_SMTP_PORT=1025$|OJS_SMTP_PORT=587|" \
+            -e "s|^OJS_SMTP_AUTH=$|OJS_SMTP_AUTH=tls|" \
+            -e "s|^DEMO_PASSWORD=.*|DEMO_PASSWORD=|" \
+            .env
+        rm -f .env.bak
+        echo "Created .env for the server at $server, with new passwords."
+        echo "Fill in the mail service (OJS_SMTP_*), OJS_MAIL_FROM, ALERT_EMAIL and the off-site backup storage."
+    else
+        echo "Created .env with new passwords. The administrator's password is OJS_ADMIN_PASSWORD in .env."
+    fi
+    # Passwords inside: readable by its owner only.
+    chmod 600 .env
+    echo "Keep a copy of BACKUP_PASSWORD outside this machine: without it the backups cannot be opened."
     ;;
 up)
     require_docker
     load_env
-    docker compose up -d --build
+    # --remove-orphans: containers left from the other setup (with or without Caddy) are removed.
+    docker compose up -d --build --remove-orphans
     wait_healthy ojs
+    # The background containers read the settings the OJS container has just written.
+    docker compose restart scheduler worker >/dev/null
     echo "OJS is running at $OJS_BASE_URL"
     ;;
 install)
@@ -132,7 +177,12 @@ test)
     require_docker
     wait_healthy ojs
     tests/smoke.sh
-    docker compose exec -T ojs php <tests/workflow.php
+    # The workflow test creates people and an article, and needs Mailpit to read their mail: a test copy only.
+    if grep -qx mailpit <<<"$(docker compose ps --status running --services)"; then
+        docker compose exec -T ojs php <tests/workflow.php
+    else
+        echo "No Mailpit here, so this is the live site: the workflow test runs on a test copy only."
+    fi
     ;;
 test-card)
     require_docker
@@ -167,6 +217,147 @@ test-card)
     rm -f "$log"
     if [ "$card" -ne 0 ] || [ "$result" -ne 0 ]; then
         exit 1
+    fi
+    ;;
+backup)
+    require_docker
+    load_env
+    backup_image
+    docker compose run --rm backup backup "${2:-manual}"
+    ;;
+snapshots)
+    require_docker
+    load_env
+    docker compose run --rm backup snapshots
+    ;;
+restore)
+    require_docker
+    load_env
+    offsite='' snapshot=latest yes=''
+    for arg in "${@:2}"; do
+        case "$arg" in
+        --offsite) offsite=--offsite ;;
+        --yes) yes=1 ;;
+        *) snapshot=$arg ;;
+        esac
+    done
+    # Which backup "latest" means is settled before the current state is saved, which makes a newer one.
+    backup_image
+    if [ "$snapshot" = latest ]; then
+        snapshot=$(docker compose run --rm -T backup latest-id ${offsite:+"$offsite"})
+    fi
+    if [ -z "$yes" ]; then
+        read -r -p "This replaces the journal's data with the backup $snapshot. Type 'restore' to go on: " answer
+        [ "$answer" = restore ] || { echo "Nothing changed."; exit 1; }
+    fi
+    # The current state is saved first, so a restore can be undone with ./ojs restore <that snapshot>.
+    if ! docker compose run --rm backup backup before-restore; then
+        echo "Could not save the current state first; restoring anyway." >&2
+    fi
+    docker compose stop ojs scheduler worker
+    docker compose run --rm backup restore ${offsite:+"$offsite"} "$snapshot"
+    docker compose up -d
+    wait_healthy ojs
+    docker compose restart scheduler worker >/dev/null
+    echo "Restored. The journal is running at $OJS_BASE_URL"
+    ;;
+restore-drill)
+    require_docker
+    load_env
+    offsite=''
+    case "${2:-}" in
+    --offsite) offsite=--offsite ;;
+    # The server's weekly drill: from the off-site copy when there is one, as after losing the server.
+    --scheduled) [ -n "${BACKUP_OFFSITE_REPOSITORY:-}" ] && offsite=--offsite ;;
+    esac
+    backup_image
+    # A separate copy with its own containers and volumes: OJS on a port of this machine only, mail to its own
+    # Mailpit, no background work. The live site is not touched.
+    export COMPOSE_PROJECT_NAME=jps-drill COMPOSE_FILE=compose.yaml COMPOSE_PROFILES=''
+    export HTTP_PORT=${DRILL_PORT:-8090}
+    export MAILPIT_PORT=$((HTTP_PORT + 1)) OJS_BASE_URL=http://localhost:$HTTP_PORT OJS_ALLOWED_HOSTS='' OJS_FORCE_SSL=Off
+    export OJS_MAIL_DRIVER=smtp OJS_SMTP_SERVER=mailpit OJS_SMTP_PORT=1025 OJS_SMTP_AUTH='' OJS_SMTP_USERNAME='' OJS_SMTP_PASSWORD=''
+    drill_down() { docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true; }
+    drill_down
+    trap drill_down EXIT
+    echo "Restore drill: restoring the latest${offsite:+ off-site} backup into a separate copy."
+    docker compose up -d --wait db mailpit >/dev/null
+    docker compose run --rm backup restore ${offsite:+"$offsite"} latest
+    docker compose up -d --no-deps ojs >/dev/null
+    wait_healthy ojs
+    journal=$(docker compose exec -T ojs php -r 'echo json_decode(file_get_contents("/var/www/jps/journal/settings.json"), true)["journal"]["urlPath"];')
+    article=$(docker compose exec -T db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -N -e "SELECT submission_id FROM submissions WHERE status = 3 ORDER BY submission_id DESC LIMIT 1" "$MARIADB_DATABASE"')
+    failed=0
+    for page in "$journal" ${article:+"$journal/article/view/$article"}; do
+        status=$(curl -s -o /dev/null -w '%{http_code}' "$OJS_BASE_URL/$page")
+        if [ "$status" = 200 ]; then echo "  ok    the copy shows /$page"; else echo "  FAIL  /$page answered $status"; failed=1; fi
+    done
+    if [ "$failed" -ne 0 ]; then
+        echo "The restore drill FAILED." >&2
+        exit 1
+    fi
+    echo "The restore drill passed: the backup restores and the copy works."
+    ;;
+upgrade)
+    require_docker
+    load_env
+    current=${OJS_VERSION:-3_5_0-7}
+    version=${2:-}
+    if ! [[ $version =~ ^([0-9]+_[0-9]+)_[0-9]+-[0-9]+$ ]]; then
+        echo "Usage: ./ojs upgrade <version>, e.g. 3_5_0-8. This site runs $current." >&2
+        echo "Releases: https://hub.docker.com/r/pkpofficial/ojs/tags (3_5_0-* are the 3.5 LTS updates)." >&2
+        exit 1
+    fi
+    if [ "$version" = "$current" ]; then
+        echo "The site already runs OJS $version."
+        exit 0
+    fi
+    # A new series (3.6 after 3.5) can change what our theme and payment plugin rely on: try it on a copy first.
+    if [ "${BASH_REMATCH[1]}" != "${current%_*}" ] && [ "${3:-}" != --new-series ]; then
+        echo "OJS $version is a new series after $current. Try it on a test copy first, then add --new-series." >&2
+        exit 1
+    fi
+    wait_healthy ojs
+    echo "1/4 Backup of OJS $current"
+    backup_image
+    docker compose run --rm backup backup "before-upgrade"
+    snapshot=$(docker compose run --rm -T backup latest-id)
+    echo "2/4 Image with OJS $version"
+    OJS_VERSION=$version docker compose build ojs
+    echo "3/4 Database upgrade"
+    docker compose stop ojs scheduler worker
+    if ! OJS_VERSION=$version docker compose run --rm --no-deps ojs \
+        sh -c 'cd /var/www/html && php tools/upgrade.php check && php tools/upgrade.php upgrade'; then
+        echo "The upgrade failed. Putting back OJS $current and the backup $snapshot taken just before." >&2
+        docker compose run --rm backup restore "$snapshot"
+        docker compose up -d
+        wait_healthy ojs
+        docker compose restart scheduler worker >/dev/null
+        echo "OJS $current is running again, as before the upgrade. Nothing was lost." >&2
+        exit 1
+    fi
+    echo "4/4 Starting OJS $version"
+    if grep -q '^OJS_VERSION=' .env; then
+        sed -i.bak "s/^OJS_VERSION=.*/OJS_VERSION=$version/" .env && rm -f .env.bak
+    else
+        printf '\n# OJS version; ./ojs upgrade changes it.\nOJS_VERSION=%s\n' "$version" >>.env
+    fi
+    export OJS_VERSION=$version
+    docker compose up -d --remove-orphans
+    wait_healthy ojs
+    docker compose restart scheduler worker >/dev/null
+    tests/smoke.sh
+    echo "OJS $version is running. To go back: set OJS_VERSION=$current in .env, then ./ojs restore $snapshot"
+    ;;
+alert)
+    require_docker
+    load_env
+    subject=${2:?Usage: ./ojs alert \"<subject>\" < message}
+    # Through the running OJS container if there is one, otherwise a short-lived one.
+    if [ -n "$(docker compose ps -q --status running ojs)" ]; then
+        docker compose exec -T ojs jps-alert "$subject"
+    else
+        docker compose run --rm --no-deps -T ojs jps-alert "$subject"
     fi
     ;;
 status)

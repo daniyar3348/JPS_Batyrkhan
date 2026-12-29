@@ -1,0 +1,7 @@
+[Unit]
+Description=Journal: e-mail a warning that %i failed
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/jps
+ExecStart=/bin/sh -c 'journalctl -u "%i" -n 60 --no-pager | /opt/jps/ojs alert "%i failed on the journal server"'

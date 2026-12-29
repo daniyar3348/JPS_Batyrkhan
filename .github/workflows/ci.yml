@@ -19,10 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Shell scripts
-        run: shellcheck ojs docker/bin/jps-start docker/bin/jps-install docker/bin/jps-host tests/smoke.sh
+        run: |
+          shellcheck ojs docker/bin/jps-start docker/bin/jps-install docker/bin/jps-host docker/bin/jps-background \
+            docker/backup/jps-backup deploy/setup-server.sh tests/smoke.sh tests/backup.sh
       - name: PHP syntax
         run: |
-          for file in docker/bin/jps-config.php docker/bin/jps-configure docker/bin/jps-demo-users \
+          for file in docker/bin/jps-config.php docker/bin/jps-configure docker/bin/jps-demo-users docker/bin/jps-alert \
             docker/lib/jps.php docker/plugins/themes/jpsTheme/JpsThemePlugin.php \
             docker/plugins/paymethod/halykEpay/HalykEpayPlugin.php docker/plugins/paymethod/halykEpay/HalykEpayBank.php \
             tests/workflow.php; do
@@ -33,8 +35,20 @@ jobs:
       - name: Journal settings are valid JSON
         run: |
           php -r 'json_decode(file_get_contents("journal/settings.json"), flags: JSON_THROW_ON_ERROR);'
-      - name: Compose file
-        run: cp .env.example .env && DB_PASSWORD=x DB_ROOT_PASSWORD=x docker compose config --quiet
+      - name: Compose files, local and server
+        run: |
+          cp .env.example .env
+          DB_PASSWORD=x DB_ROOT_PASSWORD=x docker compose config --quiet
+          DB_PASSWORD=x DB_ROOT_PASSWORD=x docker compose -f compose.yaml -f compose.production.yaml config --quiet
+      - name: Caddy configuration
+        run: |
+          docker run --rm -e OJS_BASE_URL=https://journal.example -v "$PWD/docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2.11.9 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: systemd units
+        run: |
+          for unit in deploy/systemd/*; do
+            systemd-analyze verify "$unit" 2>&1 | grep -v -e 'opt/jps' -e 'Failed to prepare' || true
+          done
 
   ojs:
     # Installs OJS from scratch, creates the journal and checks it the way a visitor would.
@@ -63,6 +77,79 @@ jobs:
         run: |
           ./ojs down
           ./ojs up
+          ./ojs test
+      - name: Backups survive a restore drill, the loss of all data and the loss of the machine
+        run: tests/backup.sh
+      - name: Logs
+        if: failure()
+        run: docker compose logs --no-color --tail 300
+
+  server:
+    # deploy/setup-server.sh on a new Ubuntu 24.04 machine (GitHub's), then the journal as on the server: Caddy
+    # with HTTPS in front (its own certificate authority for localhost instead of Let's Encrypt), the nightly
+    # backup and the weekly restore drill started by systemd.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Prepare the server
+        run: sudo JPS_DIR="$GITHUB_WORKSPACE" JPS_SKIP_UPGRADE=1 deploy/setup-server.sh
+      - name: Server settings
+        run: |
+          ./ojs init --server https://localhost
+          # Mail goes to Mailpit, so that the tests can read it.
+          printf 'COMPOSE_PROFILES=local-mail\nOJS_SMTP_SERVER=mailpit\nOJS_SMTP_PORT=1025\nOJS_SMTP_AUTH=\nALERT_EMAIL=alerts@test.example\n' >>.env
+      - name: Start and install
+        run: |
+          ./ojs up
+          ./ojs install
+      - name: Check the site through HTTPS and run an article through the workflow
+        run: |
+          docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt caddy-root.crt
+          CURL_CA_BUNDLE=$PWD/caddy-root.crt ./ojs test
+      - name: The nightly backup and the weekly restore drill, started by systemd
+        run: |
+          sudo systemctl start jps-backup.service
+          sudo systemctl start jps-restore-drill.service
+          sudo journalctl -u jps-backup -u jps-restore-drill --no-pager | tail -n 30
+      - name: Firewall, time zone and schedule
+        run: |
+          sudo ufw status | tee ufw.log
+          grep -q 'Status: active' ufw.log
+          test "$(timedatectl show -p Timezone --value)" = Asia/Almaty
+          systemctl list-timers 'jps-*' --no-pager | tee timers.log
+          grep -q jps-backup.timer timers.log
+          grep -q jps-restore-drill.timer timers.log
+      - name: Logs
+        if: failure()
+        run: |
+          docker compose logs --no-color --tail 300
+          sudo journalctl -u 'jps-*' --no-pager | tail -n 100
+
+  upgrade:
+    # ./ojs upgrade from the previous OJS 3.5 release to the one this repository uses, with a published article.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PREVIOUS_OJS: 3_5_0-6
+    steps:
+      - uses: actions/checkout@v7
+      - name: OJS ${{ env.PREVIOUS_OJS }}
+        run: |
+          ./ojs init
+          sed -i "s/^OJS_VERSION=.*/OJS_VERSION=$PREVIOUS_OJS/" .env
+          ./ojs up
+          ./ojs install
+      - name: A published article
+        run: |
+          docker compose exec -T -e JPS_KEEP_ARTICLE=1 ojs php <tests/workflow.php | tee workflow.log
+          sed -n 's/^Kept the published article for the backup tests: submission //p' workflow.log >article-id
+      - name: Upgrade
+        run: ./ojs upgrade "$(sed -n 's/^OJS_VERSION=//p' .env.example)"
+      - name: The article and the site after the upgrade
+        run: |
+          grep -q "^OJS_VERSION=$(sed -n 's/^OJS_VERSION=//p' .env.example)$" .env
+          curl -fsS -o /dev/null "http://localhost:8080/journal/article/view/$(cat article-id)"
           ./ojs test
       - name: Logs
         if: failure()
