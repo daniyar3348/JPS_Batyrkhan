@@ -40,7 +40,12 @@ async function main() {
         step(`the payment link shows "${(await payButton.innerText()).trim()}"`);
         await payButton.click();
 
-        await page.waitForSelector('#cardnumber', { timeout: 60000 });
+        // Either the bank's page, or the journal's own page saying it could not get the bank's page.
+        const cardForm = page.locator('#cardnumber');
+        await cardForm.or(page.getByText(/payment page could not be opened/)).first().waitFor({ timeout: 60000 });
+        if (!(await cardForm.isVisible())) {
+            throw new Error("The journal could not open the bank's payment page; why is in the payment plugin's log below.");
+        }
         step(`the bank's payment page opens: ${new URL(page.url()).host}`);
         await page.fill('#cardnumber', TEST_CARD.number);
         await page.fill('#cardExpiryDate', TEST_CARD.expiry);

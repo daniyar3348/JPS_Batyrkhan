@@ -126,6 +126,7 @@ launch_check() {
     fi
 
     echo "Backups"
+    backup_image >/dev/null 2>&1 || line todo "the backup image does not build: ./ojs backup shows why"
     if [ -z "${BACKUP_OFFSITE_REPOSITORY:-}" ]; then
         line todo "no off-site copy: BACKUP_OFFSITE_REPOSITORY and BACKUP_OFFSITE_* in .env (S3 storage at another company)"
     fi
@@ -242,8 +243,6 @@ up)
     load_env
     # --remove-orphans: containers left from the other setup (with or without Caddy) are removed.
     docker compose up -d --build --remove-orphans
-    # The backup image is only run, never started with the rest, so up does not rebuild it by itself.
-    docker compose --profile tools build --quiet backup
     wait_healthy ojs
     # The background containers read the settings the OJS container has just written.
     docker compose restart scheduler worker >/dev/null
@@ -294,6 +293,7 @@ test-card)
     password="Jps-$(secret | cut -c1-24)"
     log=$(mktemp)
     shots=${JPS_SCREENSHOTS:-}
+    started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     # The workflow test prepares an accepted article, prints its payment link and waits until it is paid.
     docker compose exec -T -e JPS_CARD_PAYMENT=1 -e JPS_E2E_PASSWORD="$password" ojs php <tests/workflow.php >"$log" 2>&1 &
     workflow=$!
@@ -314,6 +314,11 @@ test-card)
     wait "$workflow" || result=$?
     grep -v '^PAY-BY-CARD ' "$log"
     rm -f "$log"
+    if [ "$card" -ne 0 ]; then
+        # What the bank answered, as the payment plugin wrote it down.
+        echo "The payment plugin's log:"
+        docker compose logs --no-log-prefix --since "$started" ojs 2>/dev/null | grep -o '\[halykEpay\].*' | tail -n 5 || true
+    fi
     if [ "$card" -ne 0 ] || [ "$result" -ne 0 ]; then
         exit 1
     fi

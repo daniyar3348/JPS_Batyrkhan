@@ -287,7 +287,11 @@ Halyk Bank (ePay); плагин — [docker/plugins/paymethod/halykEpay](docker/
 `./ojs test-card` проводит тот же путь, но на шаге 5 автор платит в браузере на настоящей тестовой странице
 Halyk тестовой картой банка, в тенге: доллары тестовый терминал не принимает. Нужен Node.js; один раз
 выполните `npm --prefix tests install` и `npx --prefix tests playwright install chromium`. Если задать
-`JPS_SCREENSHOTS=/полный/путь/к/папке`, туда сохранятся снимки каждого шага.
+`JPS_SCREENSHOTS=/полный/путь/к/папке`, туда сохранятся снимки каждого шага. Если оплата не прошла, команда
+показывает записи платёжного плагина: в них ответ банка.
+
+Тестовая карта взята со страницы банка [Test credentials](https://epayment.kz/en-US/docs/Test-credentials)
+и действует до 01/27. Когда банк выложит новые карты, поменяйте `TEST_CARD` в `tests/card-payment.cjs`.
 
 CI на GitHub ([.github/workflows/ci.yml](.github/workflows/ci.yml)) на каждый push делает следующее:
 
