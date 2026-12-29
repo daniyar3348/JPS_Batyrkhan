@@ -144,11 +144,26 @@ jobs:
         run: |
           docker compose exec -T -e JPS_KEEP_ARTICLE=1 ojs php <tests/workflow.php | tee workflow.log
           sed -n 's/^Kept the published article for the backup tests: submission //p' workflow.log >article-id
+          echo "NEW_OJS=$(sed -n 's/^OJS_VERSION=//p' .env.example)" >>"$GITHUB_ENV"
+      - name: An older OJS is refused
+        run: |
+          if ./ojs upgrade 3_5_0-5; then exit 1; fi
+          grep -q "^OJS_VERSION=$PREVIOUS_OJS$" .env
+      - name: A failed upgrade puts everything back
+        run: |
+          # The database goes down in the middle of the upgrade.
+          ./ojs upgrade "$NEW_OJS" 2>&1 | while IFS= read -r line; do
+            echo "$line"
+            if [ "$line" = "3/4 Database upgrade" ]; then docker compose stop db >/dev/null 2>&1 & fi
+          done | tee failed-upgrade.log
+          grep -q 'Nothing was lost' failed-upgrade.log
+          grep -q "^OJS_VERSION=$PREVIOUS_OJS$" .env
+          curl -fsS -o /dev/null "http://localhost:8080/journal/article/view/$(cat article-id)"
       - name: Upgrade
-        run: ./ojs upgrade "$(sed -n 's/^OJS_VERSION=//p' .env.example)"
+        run: ./ojs upgrade "$NEW_OJS"
       - name: The article and the site after the upgrade
         run: |
-          grep -q "^OJS_VERSION=$(sed -n 's/^OJS_VERSION=//p' .env.example)$" .env
+          grep -q "^OJS_VERSION=$NEW_OJS$" .env
           curl -fsS -o /dev/null "http://localhost:8080/journal/article/view/$(cat article-id)"
           ./ojs test
       - name: Logs

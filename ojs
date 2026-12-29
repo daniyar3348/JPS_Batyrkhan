@@ -74,6 +74,13 @@ require_docker() {
 }
 
 # The backup container's image; built quietly, so that its output does not mix with the command's.
+# 3_5_0-7 as a number that sorts with the release order: 3005000007.
+version_number() {
+    local major minor patch build
+    IFS='_-' read -r major minor patch build <<<"$1"
+    printf '%d%03d%03d%03d' "$major" "$minor" "$patch" "$build"
+}
+
 backup_image() {
     docker compose build -q backup
 }
@@ -311,6 +318,12 @@ upgrade)
     if [ "$version" = "$current" ]; then
         echo "The site already runs OJS $version."
         exit 0
+    fi
+    # OJS upgrades its database but cannot take it back: an older OJS would run on a newer database.
+    if [ "$(version_number "$version")" -lt "$(version_number "$current")" ]; then
+        echo "OJS $version is older than the $current this site runs, and OJS cannot go back to an older version." >&2
+        echo "To undo an upgrade, set OJS_VERSION back in .env and restore the backup taken before it (./ojs snapshots)." >&2
+        exit 1
     fi
     # A new series (3.6 after 3.5) can change what our theme and payment plugin rely on: try it on a copy first.
     if [ "${BASH_REMATCH[1]}" != "${current%_*}" ] && [ "${3:-}" != --new-series ]; then
