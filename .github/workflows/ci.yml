@@ -123,7 +123,11 @@ jobs:
           curl -s 'http://127.0.0.1:8025/api/v1/search?query=subject:%22Test%20message%22' | grep -q someone@test.example
       - name: The launch check finds what a test server lacks, and what it has
         run: |
-          if sudo ./ojs launch-check | tee launch.log; then exit 1; fi
+          # Exit status 1: there are things to do, as there should be on a test server.
+          status=0
+          sudo ./ojs launch-check >launch.log || status=$?
+          cat launch.log
+          test "$status" = 1
           for found in "the journal's address is https://localhost: run" "browsers do not trust the certificate" \
             "the latest backup (local) is from" "nightly backups and weekly restore drills are scheduled" \
             "the last restore drill passed" "the firewall is on" "still working values in journal/settings.json" \
